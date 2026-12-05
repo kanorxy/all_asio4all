@@ -1,0 +1,27 @@
+; new_ASIO.def - export list for the ASIO driver DLL.
+LIBRARY new_ASIO64
+
+EXPORTS
+    ASIOInit
+    ASIOExit
+    ASIOStart
+    ASIOStop
+    ASIOGetChannels
+    ASIOGetLatencies
+    ASIOGetBufferSize
+    ASIOCanSampleRate
+    ASIOGetSampleRate
+    ASIOSetSampleRate
+    ASIOGetClockSources
+    ASIOSetClockSource
+    ASIOGetSamplePosition
+    ASIOGetChannelInfo
+    ASIOCreateBuffers
+    ASIODisposeBuffers
+    ASIOControlPanel
+    ASIOFuture
+    ASIOOutputReady
+    DllGetClassObject   PRIVATE
+    DllCanUnloadNow     PRIVATE
+    DllRegisterServer   PRIVATE
+    DllUnregisterServer PRIVATE

@@ -1,0 +1,164 @@
+# build.ps1 - rebuilds new_ASIO64.dll from src\ and installs it.
+#
+# The driver is a plain Win32 DLL with no external dependencies beyond the
+# system libraries, so any x64 C++ compiler works. This script finds one in a
+# predictable order and stops with a clear message if none is present.
+#
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File .\build.ps1
+#   powershell -ExecutionPolicy Bypass -File .\build.ps1 -Debug -NoInstall
+param(
+    [switch]$Debug,
+    [switch]$NoInstall
+)
+
+$ErrorActionPreference = 'Stop'
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$src  = Join-Path $here 'src'
+if (-not (Test-Path $src)) { $src = Join-Path $here 'dbgsrc' }   # _build layout
+if (-not (Test-Path $src)) { throw "source folder not found next to build.ps1" }
+
+$sources = @(
+    'AsioDriver.cpp',
+    'WasapiEngine.cpp',
+    'ControlPanel.cpp',
+    'Settings.cpp',
+    'Exports.cpp'
+) | ForEach-Object { Join-Path $src $_ }
+
+foreach ($f in $sources) {
+    if (-not (Test-Path $f)) { throw "missing source: $f" }
+}
+
+$def = Join-Path $src 'new_ASIO.def'
+if (-not (Test-Path $def)) { throw "missing export list: $def" }
+
+# ---- find a compiler ----
+function Find-Compiler {
+    foreach ($name in 'g++.exe', 'clang++.exe') {
+        $c = Get-Command $name -ErrorAction SilentlyContinue
+        if ($c) { return @{ Kind = 'gcc'; Path = $c.Source } }
+    }
+    # WinGet MinGW installs, which are not always on PATH.
+    $winget = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (Test-Path $winget) {
+        $g = Get-ChildItem $winget -Recurse -Filter 'g++.exe' -ErrorAction SilentlyContinue |
+             Select-Object -First 1
+        if ($g) { return @{ Kind = 'gcc'; Path = $g.FullName } }
+    }
+    foreach ($p in 'C:\msys64\mingw64\bin\g++.exe', 'C:\mingw64\bin\g++.exe') {
+        if (Test-Path $p) { return @{ Kind = 'gcc'; Path = $p } }
+    }
+    $cl = Get-Command 'cl.exe' -ErrorAction SilentlyContinue
+    if ($cl) { return @{ Kind = 'msvc'; Path = $cl.Source } }
+    return $null
+}
+
+$cc = Find-Compiler
+if (-not $cc) {
+    throw "No C++ compiler found. Install MinGW-w64 (winget install BrechtSanders.WinLibs.POSIX.UCRT) or run this from a Visual Studio Developer prompt."
+}
+Write-Host "compiler: $($cc.Path)"
+
+$out = Join-Path $here 'new_ASIO64.dll'
+if (Test-Path $out) { Remove-Item $out -Force }
+
+if ($cc.Kind -eq 'gcc') {
+    $args = @(
+        '-std=c++17', '-O2', '-shared', '-o', $out
+    ) + $sources + @(
+        $def,
+        '-lole32', '-luuid', '-lavrt', '-lwinmm', '-lcomctl32',
+        '-luser32', '-lgdi32', '-lshell32', '-lksuser',
+        '-static', '-static-libgcc', '-static-libstdc++'
+    )
+    if ($Debug) { $args = @('-DASIO_DEBUG_LOG') + $args }
+    & $cc.Path @args
+    if ($LASTEXITCODE -ne 0) { throw "compile failed (exit $LASTEXITCODE)" }
+} else {
+    # MSVC: /LD builds a DLL, the .def supplies the export names.
+    $objDir = Join-Path $here 'obj'
+    New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+    $defs = if ($Debug) { '/DASIO_DEBUG_LOG' } else { '' }
+    & $cc.Path /nologo /LD /EHsc /O2 /std:c++17 $defs /Fe:$out $sources /link /DEF:$def `
+        ole32.lib uuid.lib avrt.lib winmm.lib comctl32.lib user32.lib gdi32.lib shell32.lib ksuser.lib
+    if ($LASTEXITCODE -ne 0) { throw "compile failed (exit $LASTEXITCODE)" }
+}
+
+$hash = (Get-FileHash $out -Algorithm SHA256).Hash
+Write-Host "built: $out"
+Write-Host "size : $((Get-Item $out).Length) bytes"
+Write-Host "sha256: $hash"
+
+# ---- tray app ----
+# Shares ControlPanel.cpp and Settings.cpp with the DLL, so there is one
+# implementation of the settings window. -municode is required for wWinMain.
+$trayOut = Join-Path $here 'new_ASIO_tray.exe'
+$traySources = @(
+    (Join-Path $src 'TrayApp.cpp'),
+    (Join-Path $src 'ControlPanel.cpp'),
+    (Join-Path $src 'Settings.cpp')
+)
+if (Test-Path (Join-Path $src 'TrayApp.cpp')) {
+    if (Test-Path $trayOut) { Remove-Item $trayOut -Force }
+    if ($cc.Kind -eq 'gcc') {
+        $targs = @(
+            '-std=c++17', '-O2', '-mwindows', '-municode', '-o', $trayOut
+        ) + $traySources + @(
+            '-lole32', '-luuid', '-lcomctl32', '-lshell32', '-luser32',
+            '-lgdi32', '-ladvapi32', '-lksuser',
+            '-static', '-static-libgcc', '-static-libstdc++'
+        )
+        & $cc.Path @targs
+        if ($LASTEXITCODE -ne 0) { throw "tray compile failed (exit $LASTEXITCODE)" }
+    } else {
+        & $cc.Path /nologo /EHsc /O2 /std:c++17 /Fe:$trayOut $traySources /link `
+            /SUBSYSTEM:WINDOWS ole32.lib uuid.lib comctl32.lib shell32.lib user32.lib gdi32.lib advapi32.lib ksuser.lib
+        if ($LASTEXITCODE -ne 0) { throw "tray compile failed (exit $LASTEXITCODE)" }
+    }
+    Write-Host "built: $trayOut"
+    Write-Host "size : $((Get-Item $trayOut).Length) bytes"
+}
+
+if ($NoInstall) { return }
+
+# ---- install ----
+# A running host keeps the DLL mapped, so the old file cannot be overwritten.
+# Renaming it works even while loaded (the mapping follows the file), which
+# means the user does not have to close their DAW to update the driver.
+$dest = 'C:\Program Files\Common Files\ASIO\new_ASIO64.dll'
+$destDir = Split-Path -Parent $dest
+if (-not (Test-Path $destDir)) {
+    throw "ASIO folder missing: $destDir (run Install.cmd first)"
+}
+
+if (Test-Path $dest) {
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    try {
+        Rename-Item -Path $dest -NewName "new_ASIO64.dll.inuse_$stamp" -ErrorAction Stop
+        Write-Host "previous dll kept as new_ASIO64.dll.inuse_$stamp"
+    } catch {
+        throw "cannot replace $dest - close the host program and retry. $($_.Exception.Message)"
+    }
+}
+
+Copy-Item $out $dest -Force
+Write-Host "installed: $dest"
+
+# ---- install the tray app too ----
+if (Test-Path $trayOut) {
+    $trayDir = Join-Path $env:LOCALAPPDATA 'new_ASIO'
+    if (-not (Test-Path $trayDir)) { New-Item -ItemType Directory -Force -Path $trayDir | Out-Null }
+    $trayDst = Join-Path $trayDir 'new_ASIO_tray.exe'
+
+    Get-Process -Name 'new_ASIO_tray' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $_.Kill(); $_.WaitForExit(3000) } catch { }
+    }
+    Copy-Item $trayOut $trayDst -Force
+    Start-Process -FilePath $trayDst | Out-Null
+    Write-Host "installed: $trayDst (running in the notification area)"
+}
+
+Write-Host ""
+Write-Host "Restart the host program (MorningDAW, Cubase, ...) so it loads the new DLL."

@@ -1,0 +1,34 @@
+// Settings.h - persisted driver settings (device choice, buffer, rate).
+//
+// Stored under HKCU\SOFTWARE\new_ASIO so the panel works without elevation and
+// every host on the machine sees the same configuration.
+#pragma once
+
+#include <windows.h>
+#include <string>
+
+namespace new_asio {
+
+struct Settings {
+    // Empty id means "whatever Windows has as default for that direction".
+    std::wstring renderDeviceId;
+    std::wstring captureDeviceId;
+
+    // Loopback: feed the ASIO inputs with what is PLAYING on an output
+    // endpoint (the browser, a player, anything) instead of with a
+    // microphone. loopbackDeviceId is a RENDER endpoint id; empty means the
+    // Windows default output.
+    bool captureLoopback = false;
+    std::wstring loopbackDeviceId;
+
+    int bufferFrames = 128;
+    // ASIO4ALL-style override: report min = max = preferred = bufferFrames so
+    // the host cannot pick anything else.
+    bool forceBufferSize = false;
+    double sampleRate = 48000.0;
+
+    static Settings load();
+    void save() const;
+};
+
+} // namespace new_asio
