@@ -1,5 +1,8 @@
 # new_ASIO — forum posting pack
 
+STATUS 2026-12-06: Boosty page live at https://boosty.to/nossares, linked from
+README (commit 7c1c72a).
+
 STATUS 2026-12-06: posted under account "nossares" on Steinberg forums, all 6
 threads (links at the bottom of this file). Steinberg blocks links and near
 duplicates for new accounts and has a ~25s cooldown between posts; posted texts
