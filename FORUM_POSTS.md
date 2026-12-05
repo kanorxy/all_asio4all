@@ -137,6 +137,48 @@ https://audiosex.pro/threads/windows-7-audio-solution.16375/
 > one device serves the DAW and everything else at the same time.
 > https://github.com/Ruslan07081991/all_asio4all
 
+### Gearspace — YouTube and Reaper at the same time on non multi-client ASIO
+https://gearspace.com/board/cockos-reaper/1311507-youtube-reaper-same-time-no-multi-cliente-asio.html
+
+> JACK on Windows never solved this, agreed. The fix is a driver that keeps
+> the device in WASAPI shared mode while still presenting ASIO: new_ASIO is an
+> open source universal ASIO driver for exactly that case, so Reaper runs on
+> ASIO and YouTube keeps playing on the same built-in device.
+> https://github.com/Ruslan07081991/all_asio4all
+
+### Ableton — How to make VSTs and Internet browser work at the same time
+https://forum.ableton.com/viewtopic.php?t=187639
+
+> Falling back to MME or Jack is the old workaround. new_ASIO removes the
+> tradeoff: a universal ASIO driver on WASAPI shared mode, so the VST keeps
+> low latency and YouTube stays audible on the same device. Open source:
+> https://github.com/Ruslan07081991/all_asio4all
+
+### Musiker-Board (DE) — ASIO-Anwendungen lassen andere verstummen?!
+https://www.musiker-board.de/threads/asio-anwendungen-lassen-andere-verstummen.722673/
+
+> (DE) Genau dafür gibt es jetzt new_ASIO: einen kostenlosen Open-Source-ASIO-Treiber für die
+> onboard-Soundkarte auf WASAPI-Basis im Shared-Mode. Die DAW läuft über ASIO, YouTube und
+> Discord bleiben auf demselben Gerät hörbar, ohne Exklusivmodus und ohne Voicemeeter.
+> Installation: Entpacken, Install.cmd ausführen, new_ASIO in der DAW auswählen.
+> https://github.com/Ruslan07081991/all_asio4all
+
+### Microsoft Q&A — Windows 10 Stops Receiving Input From ASIO Device
+https://learn.microsoft.com/en-us/answers/questions/4264745/windows-10-stops-recieving-input-from-asio-device
+
+> If the device only wakes up when an ASIO app talks to it, the endpoint
+> handling is fighting you. new_ASIO is an open source universal ASIO driver
+> built on WASAPI shared mode, so the device stays shared with the rest of
+> Windows: https://github.com/Ruslan07081991/all_asio4all
+
+### Sound Design Stack Exchange — Cubase is blocking audio for other audio application
+https://sound.stackexchange.com/questions/23154/cubase-is-blocking-audio-for-other-audio-application
+
+> Unchecking exclusive control helps but still leaves single-client drivers.
+> new_ASIO is an open source universal ASIO driver on WASAPI shared mode that
+> lets the DAW and other apps share one device:
+> https://github.com/Ruslan07081991/all_asio4all
+
 ## Not targets
 
 - Reaper archive thread (forum.cockos.com/archive/index.php/t-203196.html):
