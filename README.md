@@ -1,6 +1,9 @@
 # new_ASIO
 
-[Support on Boosty](https://boosty.to/nossares) · [GitHub repo](https://github.com/kanorxy/all_asio4all)
+[![☕ Поддержать](https://img.shields.io/badge/☕_Buy_Me_a_Coffee-Boosty-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://boosty.to/nossares)
+[![Boosty](https://img.shields.io/badge/Boosty-nossares-F15C2C?style=for-the-badge)](https://boosty.to/nossares)
+
+[GitHub repo](https://github.com/kanorxy/all_asio4all)
 
 ASIO-драйвер для встроенной звуковой карты Windows, который **не захватывает
 устройство монопольно**. Пока гитарный процессор работает через ASIO, браузер,
