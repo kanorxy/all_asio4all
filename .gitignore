@@ -9,3 +9,6 @@ probe*
 
 # built tools (rebuild from .cpp)
 tools/*.exe
+
+# debug logs
+*.log
