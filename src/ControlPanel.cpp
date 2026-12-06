@@ -391,8 +391,11 @@ void drawButtonText(HDC dc, const RECT& rc, const wchar_t* text, COLORREF color,
     if (old) SelectObject(dc, old);
 }
 
-// Windows 11 button: 4 px rounded corners, no border on the accent, a subtle
-// gray border on the secondary variant.
+// Windows 11 button, all three bottom-row buttons (OK, Cancel, sound
+// settings) in ONE look: the SAME borderless filled shape, differing only
+// by the fill colour (accent for OK, panel-secondary gray for the other
+// two). No drawn border anywhere - that was the mismatch the user spotted:
+// OK had no border, Cancel and sound settings had a 1 px gray outline.
 void paintButton(HDC dc, const RECT& rc, const wchar_t* text, bool accent,
                  bool hover, bool down, HFONT font, const Palette& pal) {
     if (accent) {
@@ -400,22 +403,12 @@ void paintButton(HDC dc, const RECT& rc, const wchar_t* text, bool accent,
         fillRound(dc, rc, c);
         drawButtonText(dc, rc, text, RGB(0xFF, 0xFF, 0xFF), font);
     } else {
-        fillRound(dc, rc, hover ? pal.secondaryFillHover : pal.secondaryFill);
-        // 1 px rounded border, drawn clipped to the same round rect so the
-        // corners do not show square stubs.
-        HPEN pen = CreatePen(PS_SOLID, 1, pal.secondaryBorder);
-        HGDIOBJ oldPen = SelectObject(dc, pen);
-        HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
-        ExtSelectClipRgn(dc, rgn, RGN_AND);
-        DeleteObject(rgn);
-        MoveToEx(dc, rc.left + 1, rc.top + 1, nullptr);
-        LineTo(dc, rc.right - 1, rc.top + 1);
-        LineTo(dc, rc.right - 1, rc.bottom - 1);
-        LineTo(dc, rc.left + 1, rc.bottom - 1);
-        LineTo(dc, rc.left + 1, rc.top + 1);
-        SelectClipRgn(dc, nullptr);
-        SelectObject(dc, oldPen);
-        DeleteObject(pen);
+        // Borderless: same flat filled rounded rect as the accent variant,
+        // just the secondary fill. Hover darkens, pressed darkens further.
+        COLORREF c = pal.secondaryFill;
+        if (down) c = pal.secondaryFillHover;   // slightly different shade
+        else if (hover) c = pal.secondaryFillHover;
+        fillRound(dc, rc, c);
         drawButtonText(dc, rc, text, pal.text, font);
     }
 }
