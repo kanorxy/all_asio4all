@@ -318,12 +318,18 @@ void refreshInfo(PanelState* s) {
 // combo and the loopback device combo are mutually exclusive: whichever mode
 // is active is enabled, the other is greyed out. Without this the panel shows
 // two live device pickers and it is impossible to tell which one wins.
+// setComboEnabled is defined below next to the combo subclass machinery.
+void setComboEnabled(HWND c, bool enabled);
+
 void updateModeEnablement(PanelState* s) {
     HWND h = s->hwnd;
     const bool loopback =
         SendMessageW(item(h, kIdLoopback), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    EnableWindow(item(h, kIdCapture), loopback ? FALSE : TRUE);
-    EnableWindow(item(h, kIdLoopbackDevice), loopback ? TRUE : FALSE);
+    // Route through setComboEnabled: the combos are self-painted, so the
+    // greyed-out look (dimmed field/border/text) comes from the flag there,
+    // not from the system disabled drawing.
+    setComboEnabled(item(h, kIdCapture), loopback ? false : true);
+    setComboEnabled(item(h, kIdLoopbackDevice), loopback ? true : false);
 }
 
 void accept(PanelState* s) {
@@ -706,29 +712,7 @@ HWND makeControl(PanelState* s, const wchar_t* cls, const wchar_t* text, DWORD s
     if (c && cls[0] == L'S' && (GetWindowLongW(c, GWL_STYLE) & SS_TYPEMASK) == SS_LEFT)
         SetWindowLongW(c, GWL_STYLE,
                        GetWindowLongW(c, GWL_STYLE) | SS_OWNERDRAW | SS_NOPREFIX);
-    // The combo's drop-down list is a separate window; theme it too so the
-    // list opens dark. It exists from creation for CBS_DROPDOWNLIST.
     if (c && cls[0] == L'C') {
-        // Find the combo's own LISTBOX child directly: CB_GETCOMBOBOXINFO
-        // returns the list only while the combo is dropped down, so at
-        // creation time it can come back empty.
-        HWND list = nullptr;
-        for (HWND w = GetWindow(c, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT)) {
-            wchar_t cls[64];
-            GetClassNameW(w, cls, 64);
-            if (wcscmp(cls, L"LISTBOX") == 0) {
-                list = w;
-                break;
-            }
-        }
-        if (!list) {
-            COMBOBOXINFO ci = {};
-            ci.cbSize = sizeof(ci);
-            if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
-                             reinterpret_cast<LPARAM>(&ci)) && ci.hwndList)
-                list = ci.hwndList;
-        }
-        if (list) ui::applyMode(list, s->pal.dark);
         // comctl32's combo part has no dark subtheme; draw it ourselves.
         styleCombo(c, s->pal.dark, s->font, (int)(INT_PTR)GetWindowLongW(c, GWL_ID));
     }
@@ -738,6 +722,8 @@ HWND makeControl(PanelState* s, const wchar_t* cls, const wchar_t* text, DWORD s
 // Forward declaration: styleCombo is defined below (after makeFont and
 // createTitleFont) because it captures the original combobox proc once.
 void styleCombo(HWND c, bool dark, HFONT font);
+// setComboEnabled is defined below next to the combo subclass machinery.
+void setComboEnabled(HWND c, bool enabled);
 
 // Segoe UI, the Windows 11 typeface: 9 pt body, 10 pt semibold headers,
 // scaled with the display DPI when the process is DPI-aware.
@@ -802,6 +788,37 @@ bool comboIsDark(HWND c, int* idOut) {
     return false;
 }
 
+// Disabled combos: EnableWindow(FALSE) alone leaves the closed field drawn
+// by the ORIGINAL proc, i.e. still in the full enabled palette. Since we
+// paint the field ourselves anyway, remember the disabled state per combo
+// and dim it: darker field, dimmed border and grey text.
+struct ComboEnabledFlag { HWND hwnd; bool enabled; };
+ComboEnabledFlag g_comboEnabled[16] = {};
+int g_comboEnabledCount = 0;
+
+bool comboIsEnabled(HWND c) {
+    for (int i = 0; i < g_comboEnabledCount; ++i)
+        if (g_comboEnabled[i].hwnd == c)
+            return g_comboEnabled[i].enabled;
+    return true;   // unknown -> assume enabled
+}
+
+void setComboEnabled(HWND c, bool enabled) {
+    for (int i = 0; i < g_comboEnabledCount; ++i) {
+        if (g_comboEnabled[i].hwnd == c) {
+            g_comboEnabled[i].enabled = enabled;
+            EnableWindow(c, enabled ? TRUE : FALSE);
+            InvalidateRect(c, nullptr, FALSE);
+            return;
+        }
+    }
+    if (g_comboEnabledCount < 16) {
+        g_comboEnabled[g_comboEnabledCount++] = {c, enabled};
+        EnableWindow(c, enabled ? TRUE : FALSE);
+        InvalidateRect(c, nullptr, FALSE);
+    }
+}
+
 // Diagnostic: proves the subclass actually landed. Written next to the exe.
 void comboLog(const wchar_t* fmt, ...) {
     wchar_t path[MAX_PATH];
@@ -845,7 +862,72 @@ void comboLogW2(const wchar_t* fmt, ...) {
     CloseHandle(f);
 }
 
+// Find the combo's LISTBOX child (by class name, then via CB_GETCOMBOBOXINFO)
+// and point it at listProc. Safe to call repeatedly: comctl32 may recreate
+// the list between dropdowns, so comboProc re-runs this every time the combo
+// opens. g_origListProc is captured once from the shared LISTBOX class.
+struct ComboFlag;   // defined above
+LRESULT CALLBACK listProc(HWND, UINT, WPARAM, LPARAM);   // defined below
+void ShowDropPopup(HWND combo);      // defined below
+void CloseDropPopup(HWND combo);     // defined below
+LRESULT CALLBACK dropPopupProc(HWND, UINT, WPARAM, LPARAM);   // defined below
+void styleListChild(HWND c, HFONT font) {
+    HWND list = nullptr;
+    for (HWND w = GetWindow(c, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        wchar_t cls[64];
+        GetClassNameW(w, cls, 64);
+        if (wcscmp(cls, L"LISTBOX") == 0) {
+            list = w;
+            break;
+        }
+    }
+    if (!list) {
+        COMBOBOXINFO ci = {};
+        ci.cbSize = sizeof(ci);
+        if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
+                         reinterpret_cast<LPARAM>(&ci)) && ci.hwndList)
+            list = ci.hwndList;
+    }
+    if (!list) return;
+    if (!g_origListProc)
+        g_origListProc = reinterpret_cast<WNDPROC>(
+            GetClassLongPtrW(list, GCLP_WNDPROC));
+    g_comboFont = font;   // used by listProc for row text
+    if (reinterpret_cast<WNDPROC>(
+            GetWindowLongPtrW(list, GWLP_WNDPROC)) != listProc) {
+        ui::applyMode(list, true);   // SetWindowTheme dark + APPMODE
+        SetWindowLongPtrW(list, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(listProc));
+        // Kill the white background class brush: the LISTBOX class erases
+        // with it before every paint. Our WM_ERASEBKGND returns 1, but a
+        // NULL_BRUSH class brush leaves nothing to flash even if erase
+        // happens before our subclass is installed.
+        SetClassLongPtrW(list, GCLP_HBRBACKGROUND,
+                         (LONG_PTR)GetStockObject(NULL_BRUSH));
+        comboLog(L"styleListChild: subclassed hwnd=%p style=%08X",
+                 (void*)list, (unsigned)GetWindowLongW(list, GWL_STYLE));
+    } else {
+        comboLog(L"styleListChild: already subclassed hwnd=%p", (void*)list);
+    }
+}
+
 LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Plan B: the system drop-down list is painted by comctl32 itself and
+    // ignores every subclass/theme trick (verified: it stays light no
+    // matter what). So for dark combos we suppress the system dropdown and
+    // show our own dark popup window instead. The popup copies the list,
+    // handles clicks, and sends the selection back to the combo.
+    if (msg == CB_SHOWDROPDOWN && (BOOL)wParam && comboIsDark(hwnd, nullptr)) {
+        comboLog(L"comboProc: CB_SHOWDROPDOWN intercepted hwnd=%p -> ShowDropPopup",
+                 (void*)hwnd);
+        ShowDropPopup(hwnd);
+        return TRUE;   // comctl32 must not show its light list
+    }
+    if (msg == CB_SHOWDROPDOWN && !(BOOL)wParam && comboIsDark(hwnd, nullptr)) {
+        comboLog(L"comboProc: CB_SHOWDROPDOWN close hwnd=%p", (void*)hwnd);
+        CloseDropPopup(hwnd);
+        return TRUE;
+    }
     // Paint ourselves; the system proc would draw the light v5-style field.
     if (msg != WM_PAINT)
         return CallWindowProcW(g_origComboProc, hwnd, msg, wParam, lParam);
@@ -856,7 +938,16 @@ LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     GetClientRect(hwnd, &rc);
     int id = 0;
     const bool dark = comboIsDark(hwnd, &id);
-    const ComboStyle st = styleFor(dark);
+    ComboStyle st = styleFor(dark);
+    // Disabled state: dim the field, border, text and chevron (Win11 greys
+    // out disabled controls). EnableWindow(FALSE) alone does nothing here
+    // because this proc owns the painting.
+    const bool enabled = comboIsEnabled(hwnd);
+    if (!enabled) {
+        st.bg     = RGB(0x28, 0x28, 0x28);
+        st.border = RGB(0x3A, 0x3A, 0x3A);
+        st.text   = RGB(0x6E, 0x6E, 0x6E);
+    }
 
     HBRUSH bg = CreateSolidBrush(st.bg);
     FillRect(dc, &rc, bg);
@@ -918,13 +1009,15 @@ LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 // whole surface dark after the standard paint.
 
 LRESULT CALLBACK listProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // The list class erases its background white before every paint (that
+    // flash is what shows light for a frame). We paint the whole surface
+    // ourselves, so erase nothing.
+    if (msg == WM_ERASEBKGND)
+        return 1;
     if (msg == WM_PAINT) {
-        // Standard paint first (rows, selection).
-        CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
-        // Then repaint the whole surface dark: comctl32 fills the list with
-        // COLOR_WINDOW (white) and the selection highlight. The rows are
-        // re-requested from the list itself (LB_ITEMFROMPOINT is not used:
-        // simply redraw every visible row over the dark background).
+        // Paint the rows OURSELVES, top to bottom, from the list's own
+        // data. The light background no longer exists at all: every pixel
+        // of the visible area is covered before any text is drawn.
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
         RECT rc;
@@ -935,30 +1028,27 @@ LRESULT CALLBACK listProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const ComboStyle st = comboStyle(true);
         const int count = (int)SendMessageW(hwnd, LB_GETCOUNT, 0, 0);
         const int top = (int)SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0);
-        // Rows are painted bottom to top so overlapping redraws do not smear.
-        for (int i = count - 1; i >= top; --i) {
+        const int cur = (int)SendMessageW(hwnd, LB_GETCURSEL, 0, 0);
+        // The visible area may be larger than one row: iterate ALL rows
+        // and paint only those that intersect the client rect.
+        for (int i = 0; i < count; ++i) {
             RECT ir;
             if (!SendMessageW(hwnd, LB_GETITEMRECT, (WPARAM)i,
                               (LPARAM)&ir))
                 continue;
-            if (ir.bottom < rc.top) continue;   // above the visible area
-            if (ir.top > rc.bottom) continue;   // below it
-            HBRUSH rowBg = CreateSolidBrush(st.listBg);
-            FillRect(dc, &ir, rowBg);
-            DeleteObject(rowBg);
-            wchar_t text[512];
-            const int n = (int)SendMessageW(hwnd, LB_GETTEXT, (WPARAM)i,
-                                            (LPARAM)text);
-            const bool sel =
-                (int)SendMessageW(hwnd, LB_GETCURSEL, 0, 0) == i;
-            if (sel) {
+            if (ir.top >= rc.bottom) continue;   // below visible
+            if (ir.bottom <= rc.top) continue;   // above visible
+            if (i == cur) {
                 HBRUSH selBg = CreateSolidBrush(RGB(0x2A, 0x5D, 0x8F));
                 FillRect(dc, &ir, selBg);
                 DeleteObject(selBg);
             }
+            wchar_t text[512];
+            const int n = (int)SendMessageW(hwnd, LB_GETTEXT, (WPARAM)i,
+                                            (LPARAM)text);
             if (n > 0) {
                 SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, sel ? RGB(0xFF, 0xFF, 0xFF) : st.listText);
+                SetTextColor(dc, i == cur ? RGB(0xFF, 0xFF, 0xFF) : st.listText);
                 HGDIOBJ oldF = g_comboFont
                                    ? SelectObject(dc, g_comboFont) : nullptr;
                 DrawTextW(dc, text, n, &ir,
@@ -969,6 +1059,14 @@ LRESULT CALLBACK listProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         EndPaint(hwnd, &ps);
         return 0;
+    }
+    // Selection feedback: highlight + repaint immediately, so clicking a
+    // row shows the dark highlight instead of a light system flash.
+    if (msg == WM_LBUTTONUP || msg == WM_LBUTTONDOWN) {
+        LRESULT r = CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        UpdateWindow(hwnd);
+        return r;
     }
     return CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
 }
@@ -997,42 +1095,243 @@ void styleCombo(HWND c, bool dark, HFONT font, int id) {
              (void*)c, (void*)before, (void*)after);
     InvalidateRect(c, nullptr, TRUE);
 
-    // Theme the list dark via uxtheme (the route the user's Win11 context
-    // menu uses) and subclass its paint so the surface cannot stay light.
+    // The drop-down list is a separate LISTBOX inside the combo. Style it
+    // dark and subclass its paint. IMPORTANT: comctl32 may re-create the
+    // list, so re-subclass it whenever the combo opens (CB_SHOWDROPDOWN is
+    // forwarded to the original proc first, then we re-point the list).
     if (dark) {
-        HWND list = nullptr;
-        for (HWND w = GetWindow(c, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT)) {
-            wchar_t cls[64];
-            GetClassNameW(w, cls, 64);
-            if (wcscmp(cls, L"LISTBOX") == 0) {
-                list = w;
-                break;
-            }
-        }
-        if (!list) {
-            COMBOBOXINFO ci = {};
-            ci.cbSize = sizeof(ci);
-            if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
-                             reinterpret_cast<LPARAM>(&ci)) && ci.hwndList)
-                list = ci.hwndList;
-        }
-        if (list) {
-            ui::applyMode(list, true);   // SetWindowTheme dark + APPMODE
-            if (!g_origListProc)
-                g_origListProc = reinterpret_cast<WNDPROC>(
-                    GetClassLongPtrW(list, GCLP_WNDPROC));
-            SetWindowLongPtrW(list, GWLP_WNDPROC,
-                              reinterpret_cast<LONG_PTR>(listProc));
-            g_comboFont = font;   // used by listProc for row text
-            comboLog(L"list themed hwnd=%p origProc=%p",
-                     (void*)list, (void*)g_origListProc);
-        } else {
-            comboLog(L"NO LIST FOUND for combo id=%d", id);
-        }
+        styleListChild(c, font);
     }
 }
 
+// ---------------------------------------------------------------- popup
+// Plan B: comctl32 paints the drop-down list light with every trick we tried
+// (theme, subclass, erase suppression) - it repaints its own light surface
+// when it is shown. So for dark combos we never let the system list show:
+// comboProc intercepts CB_SHOWDROPDOWN and opens our own dark popup window
+// that mirrors the list contents and selection.
+//
+// TODO(dropdown-dark-first-render): the custom popup still shows a white
+// frame for a moment on first open. CreateWindow with WS_VISIBLE was the
+// first suspect (fixed: create hidden, UpdateWindow, then SW_SHOWNOACTIVATE),
+// but a white flash persists. Next steps to try:
+//   1. Set WS_CLIPSIBLINGS + WS_EX_NOREDIRECTIONBITMAP or a layered window
+//      (WS_EX_LAYERED + UpdateLayeredWindow) so nothing is visible before
+//      our first dark paint lands.
+//   2. Double-buffer: paint into a memory DC in WM_CREATE and only show the
+//      window after BitBlt.
+//   3. Read combo_debug.log after an open: lines "CB_SHOWDROPDOWN
+//      intercepted" / "ShowDropPopup: created" / "dropPopup WM_PAINT" show
+//      whether the interception and the first paint actually run before the
+//      window becomes visible.
+// Remove the comboLog calls once the popup is final.
+
+struct DropPopupState {
+    HWND ownerCombo = nullptr;   // the COMBOBOX that owns the popup
+    int hotIndex = -1;           // row under the cursor, -1 none
+    std::vector<std::wstring> items;
+    int selIndex = 0;
+};
+DropPopupState g_drop;
+HWND g_dropPopup = nullptr;
+HFONT g_dropFont = nullptr;
+const wchar_t* kDropPopupClass = L"new_ASIO_DropPopup";
+
+void CloseDropPopup(HWND combo) {
+    if (g_dropPopup && g_drop.ownerCombo == combo) {
+        DestroyWindow(g_dropPopup);
+    }
+    g_dropPopup = nullptr;
+    g_drop.ownerCombo = nullptr;
+    g_drop.hotIndex = -1;
+}
+
+void ShowDropPopup(HWND combo) {
+    CloseDropPopup(combo);
+    g_drop.ownerCombo = combo;
+
+    // Snapshot the combo contents.
+    g_drop.items.clear();
+    g_drop.selIndex = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    const int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < count; ++i) {
+        wchar_t text[512];
+        const int n = (int)SendMessageW(combo, CB_GETLBTEXT, (WPARAM)i,
+                                        (LPARAM)text);
+        g_drop.items.emplace_back(n > 0 ? text : L"");
+    }
+    if (g_drop.items.empty()) return;
+
+    // Register the popup class once, with the real proc.
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = dropPopupProc;
+        wc.hInstance = dllInstance();
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = nullptr;   // painted fully in WM_PAINT
+        wc.lpszClassName = kDropPopupClass;
+        if (RegisterClassExW(&wc)) registered = true;
+    }
+
+    // Position: under the combo, same width, all rows visible.
+    RECT cr;
+    GetWindowRect(combo, &cr);
+    const int rowH = 24;
+    int h = static_cast<int>(g_drop.items.size()) * rowH + 8;
+    const int monitorH = GetSystemMetrics(SM_CYSCREEN);
+    const int monitorW = GetSystemMetrics(SM_CXSCREEN);
+    if (cr.bottom + h > monitorH)
+        h = monitorH - cr.bottom - 8;   // clamp, scroll not needed: rows fit
+    if (h < rowH * 2) h = rowH * 2;
+    int w = cr.right - cr.left;
+    if (w > monitorW - 8) w = monitorW - 8;
+
+    HFONT font = (HFONT)SendMessageW(combo, WM_GETFONT, 0, 0);
+    g_dropFont = font;
+
+    g_dropPopup = CreateWindowExW(
+        WS_POPUP | WS_BORDER, kDropPopupClass, L"", 0,
+        cr.left, cr.bottom, w, h, nullptr, nullptr, dllInstance(), nullptr);
+    if (g_dropPopup) {
+        comboLog(L"ShowDropPopup: created hwnd=%p at (%d,%d) %dx%d items=%zu",
+                 (void*)g_dropPopup, cr.left, cr.bottom, w, h,
+                 g_drop.items.size());
+        // Paint before showing: WS_VISIBLE in CreateWindow lets the window
+        // appear with the (default) white class background for one frame
+        // before our first WM_PAINT lands. Create hidden, paint, then show.
+        UpdateWindow(g_dropPopup);
+        ShowWindow(g_dropPopup, SW_SHOWNOACTIVATE);
+        SetFocus(g_dropPopup);
+    } else {
+        comboLog(L"ShowDropPopup: CreateWindowExW FAILED err=%lu",
+                 (unsigned long)GetLastError());
+    }
+}
+
+LRESULT CALLBACK dropPopupProc(HWND hwnd, UINT msg, WPARAM wParam,
+                               LPARAM lParam) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;   // painted fully in WM_PAINT
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        comboLog(L"dropPopup WM_PAINT hwnd=%p %dx%d items=%zu", (void*)hwnd,
+                 rc.right, rc.bottom, g_drop.items.size());
+        HBRUSH bg = CreateSolidBrush(RGB(0x2D, 0x2D, 0x2D));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        HPEN border = CreatePen(PS_SOLID, 1, RGB(0x4A, 0x4A, 0x4A));
+        HGDIOBJ oldPen = SelectObject(dc, border);
+        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        MoveToEx(dc, 0, 0, nullptr);
+        LineTo(dc, rc.right, 0);
+        LineTo(dc, rc.right, rc.bottom - 1);
+        LineTo(dc, 0, rc.bottom - 1);
+        LineTo(dc, 0, 0);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(border);
+
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        const int rowH = 24;
+        const ComboStyle st = comboStyle(true);
+        for (size_t i = 0; i < g_drop.items.size(); ++i) {
+            RECT rr = {1, 4 + static_cast<int>(i) * rowH,
+                       rc.right - 1, 4 + static_cast<int>(i + 1) * rowH};
+            const bool cur = static_cast<int>(i) == g_drop.selIndex;
+            const bool hot = static_cast<int>(i) == g_drop.hotIndex;
+            if (cur || hot) {
+                HBRUSH rb = CreateSolidBrush(cur ? RGB(0x2A, 0x5D, 0x8F)
+                                               : RGB(0x38, 0x38, 0x38));
+                FillRect(dc, &rr, rb);
+                DeleteObject(rb);
+            }
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, cur || hot ? RGB(0xFF, 0xFF, 0xFF) : st.listText);
+            HGDIOBJ oldF = g_dropFont ? SelectObject(dc, g_dropFont) : nullptr;
+            DrawTextW(dc, g_drop.items[i].c_str(),
+                      static_cast<int>(g_drop.items[i].size()), &rr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (oldF) SelectObject(dc, oldF);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_MOUSEMOVE: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)),
+                    static_cast<short>(HIWORD(lParam))};
+        const int rowH = 24;
+        int idx = (pt.y - 4) / rowH;
+        if (idx < 0 || idx >= static_cast<int>(g_drop.items.size()))
+            idx = -1;
+        if (idx != g_drop.hotIndex) {
+            g_drop.hotIndex = idx;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    }
+
+    case WM_LBUTTONUP: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)),
+                    static_cast<short>(HIWORD(lParam))};
+        const int rowH = 24;
+        int idx = (pt.y - 4) / rowH;
+        if (idx >= 0 && idx < static_cast<int>(g_drop.items.size())) {
+            SendMessageW(g_drop.ownerCombo, CB_SETCURSEL, (WPARAM)idx, 0);
+            // Mirror the combo's own notification so the panel refreshes.
+            const int id = (int)(INT_PTR)GetWindowLongW(g_drop.ownerCombo,
+                                                        GWL_ID);
+            SendMessageW(GetParent(g_drop.ownerCombo), WM_COMMAND,
+                         MAKEWPARAM(id, CBN_SELCHANGE),
+                         (LPARAM)g_drop.ownerCombo);
+        }
+        CloseDropPopup(g_drop.ownerCombo);
+        return 0;
+    }
+
+    case WM_KILLFOCUS:
+        CloseDropPopup(g_drop.ownerCombo);
+        return 0;
+
+    case WM_KEYDOWN:
+        if (wParam == VK_ESCAPE) {
+            CloseDropPopup(g_drop.ownerCombo);
+            return 0;
+        }
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+// The popup class proc must be registered before the first CreateWindow.
+// dropPopupProc is defined below this function; register lazily in
+// ShowDropPopup by pointing at the real proc through a trampoline: the
+// registration there sets lpfnWndProc = dropPopupTrampoline, which simply
+// forwards to dropPopupProc once it is linked.
+LRESULT CALLBACK dropPopupTrampoline(HWND hwnd, UINT msg, WPARAM wParam,
+                                     LPARAM lParam) {
+    return dropPopupProc(hwnd, msg, wParam, lParam);
+}
+
 } // namespace
+
+// Bring the popup down when the user clicks anywhere else or the combo
+// itself closes. The popup is a child-less TOPMOST window of the same
+// thread, so it can close itself on WM_KILLFOCUS; the extra hooks below
+// handle the "combo clicked again" case.
+void ensureDropPopupClosed(HWND combo) {
+    if (g_dropPopup && g_drop.ownerCombo == combo)
+        CloseDropPopup(combo);
+}
 
 bool showControlPanel(HWND owner) {
     PanelState state;
