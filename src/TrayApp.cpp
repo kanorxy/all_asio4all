@@ -20,6 +20,7 @@
 
 #include "ControlPanel.h"
 #include "Settings.h"
+#include "ui.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -81,23 +82,29 @@ HICON makeIcon(int size) {
 
     const double cx = (size - 1) / 2.0;
     const double cy = (size - 1) / 2.0;
-    const double radius = size * 0.47;
+    const double half = size / 2.0;
+    const double corner = size * 0.24;   // Windows 11 tile corner radius
 
-    // Background disc, with a one-pixel alpha ramp so the edge is not jagged.
+    // Background: a Windows 11 style rounded-square tile in the system accent
+    // blue, with a one-pixel alpha ramp so the edge is not jagged.
     for (int y = 0; y < size; ++y) {
         for (int x = 0; x < size; ++x) {
-            const double dx = x - cx;
-            const double dy = y - cy;
-            const double d = std::sqrt(dx * dx + dy * dy);
-            double a = radius - d;
+            const double qx = std::fabs(x - cx) - (half - corner);
+            const double qy = std::fabs(y - cy) - (half - corner);
+            const double ox = qx > 0.0 ? qx : 0.0;
+            const double oy = qy > 0.0 ? qy : 0.0;
+            const double outside = std::hypot(ox, oy);
+            const double mn = qx < qy ? qx : qy;
+            const double inside = mn > 0.0 ? 0.0 : mn;
+            double a = corner - (outside + inside);
             if (a <= 0.0) continue;
             if (a > 1.0) a = 1.0;
             const uint32_t alpha = static_cast<uint32_t>(a * 255.0);
-            px[y * size + x] = (alpha << 24) | (0x2D << 16) | (0x6C << 8) | 0xDF;
+            px[y * size + x] = (alpha << 24) | (0x00 << 16) | (0x67 << 8) | 0xC0;
         }
     }
 
-    // Waveform: three cycles across the disc, two pixels thick.
+    // Waveform: three cycles across the tile, two pixels thick.
     const double left  = size * 0.18;
     const double right = size * 0.82;
     const double amp   = size * 0.22;
@@ -109,9 +116,6 @@ HICON makeIcon(int size) {
         for (int dy = -thickness; dy <= thickness; ++dy) {
             const int y = static_cast<int>(yf + 0.5) + dy;
             if (y < 0 || y >= size || x < 0 || x >= size) continue;
-            const double dx = x - cx;
-            const double ddy = y - cy;
-            if (std::sqrt(dx * dx + ddy * ddy) > radius - 0.5) continue;
             px[y * size + x] = 0xFFFFFFFF;
         }
     }
@@ -354,6 +358,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     g_instance = instance;
+
+    // Pull comctl32 v6 in before anything creates a control, so every window
+    // (tray menu balloons, settings panel) renders with the modern theme.
+    new_asio::ui::ensureModernControls();
 
     // One tray icon per user session. A second launch just exits quietly.
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);

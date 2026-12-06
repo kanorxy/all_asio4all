@@ -23,6 +23,7 @@ $sources = @(
     'AsioDriver.cpp',
     'WasapiEngine.cpp',
     'ControlPanel.cpp',
+    'ui.cpp',
     'Settings.cpp',
     'Exports.cpp'
 ) | ForEach-Object { Join-Path $src $_ }
@@ -61,6 +62,23 @@ if (-not $cc) {
 }
 Write-Host "compiler: $($cc.Path)"
 
+# The common-controls v6 dependency cannot be a static manifest resource:
+# MinGW objects and the CRT already embed their own, ld refuses to merge a
+# third one ("multiple non-default manifests") and keeps the CRT default,
+# which has no comctl32 v6 dependency - so controls render unthemed. There
+# is no mt.exe here either, so tools\patch-manifest.py swaps the manifest
+# payload inside the finished binary after linking.
+$patcher = Join-Path $here 'tools\patch-manifest.py'
+$manifest = Join-Path $src 'app.manifest'
+function Patch-Manifest([string]$pe) {
+    if (-not (Test-Path $patcher) -or -not (Test-Path $manifest)) { return }
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
+    if (-not $py) { Write-Host "manifest patch skipped: no python"; return }
+    & $py.Source $patcher $pe $manifest
+    if ($LASTEXITCODE -ne 0) { throw "manifest patch failed for $pe" }
+}
+
 $out = Join-Path $here 'new_ASIO64.dll'
 if (Test-Path $out) { Remove-Item $out -Force }
 
@@ -81,8 +99,14 @@ if ($cc.Kind -eq 'gcc') {
     $objDir = Join-Path $here 'obj'
     New-Item -ItemType Directory -Force -Path $objDir | Out-Null
     $defs = if ($Debug) { '/DASIO_DEBUG_LOG' } else { '' }
-    & $cc.Path /nologo /LD /EHsc /O2 /std:c++17 $defs /Fe:$out $sources /link /DEF:$def `
-        ole32.lib uuid.lib avrt.lib winmm.lib comctl32.lib user32.lib gdi32.lib shell32.lib ksuser.lib
+    $linkArgs = @(
+        '/nologo', '/LD', '/EHsc', '/O2', '/std:c++17', $defs, "/Fe:$out"
+    ) + $sources + @(
+        '/link', "/DEF:$def",
+        'ole32.lib', 'uuid.lib', 'avrt.lib', 'winmm.lib', 'comctl32.lib',
+        'user32.lib', 'gdi32.lib', 'shell32.lib', 'ksuser.lib'
+    )
+    & $cc.Path @linkArgs
     if ($LASTEXITCODE -ne 0) { throw "compile failed (exit $LASTEXITCODE)" }
 }
 
@@ -90,6 +114,7 @@ $hash = (Get-FileHash $out -Algorithm SHA256).Hash
 Write-Host "built: $out"
 Write-Host "size : $((Get-Item $out).Length) bytes"
 Write-Host "sha256: $hash"
+Patch-Manifest $out
 
 # ---- tray app ----
 # Shares ControlPanel.cpp and Settings.cpp with the DLL, so there is one
@@ -98,11 +123,29 @@ $trayOut = Join-Path $here 'new_ASIO_tray.exe'
 $traySources = @(
     (Join-Path $src 'TrayApp.cpp'),
     (Join-Path $src 'ControlPanel.cpp'),
+    (Join-Path $src 'ui.cpp'),
     (Join-Path $src 'Settings.cpp')
 )
 if (Test-Path (Join-Path $src 'TrayApp.cpp')) {
     if (Test-Path $trayOut) { Remove-Item $trayOut -Force }
     if ($cc.Kind -eq 'gcc') {
+        # The RT_MANIFEST resource (src\app.rc -> src\app.manifest) carries
+        # the comctl32 v6 dependency. windres compiles it to a COFF object
+        # that is linked in; tools\patch-manifest.py then rewrites the
+        # manifest payload so the CRT default does not win the merge.
+        $rcSrc = Join-Path $src 'app.rc'
+        $rcManifest = Join-Path $src 'app.manifest'
+        $rcObj = Join-Path $here 'app_res.o'
+        if ((Test-Path $rcSrc) -and (Test-Path $rcManifest)) {
+            $windres = Join-Path (Split-Path $cc.Path) 'windres.exe'
+            if (-not (Test-Path $windres)) { $windres = 'windres.exe' }
+            Push-Location $src
+            & $windres -O coff -i 'app.rc' -o $rcObj
+            Pop-Location
+            if ($LASTEXITCODE -ne 0) { throw "windres failed (exit $LASTEXITCODE)" }
+        } elseif (Test-Path $rcObj) {
+            Remove-Item $rcObj -Force
+        }
         $targs = @(
             '-std=c++17', '-O2', '-mwindows', '-municode', '-o', $trayOut
         ) + $traySources + @(
@@ -110,11 +153,19 @@ if (Test-Path (Join-Path $src 'TrayApp.cpp')) {
             '-lgdi32', '-ladvapi32', '-lksuser',
             '-static', '-static-libgcc', '-static-libstdc++'
         )
+        if (Test-Path $rcObj) { $targs += $rcObj }
         & $cc.Path @targs
         if ($LASTEXITCODE -ne 0) { throw "tray compile failed (exit $LASTEXITCODE)" }
+        Patch-Manifest $trayOut
     } else {
-        & $cc.Path /nologo /EHsc /O2 /std:c++17 /Fe:$trayOut $traySources /link `
-            /SUBSYSTEM:WINDOWS ole32.lib uuid.lib comctl32.lib shell32.lib user32.lib gdi32.lib advapi32.lib ksuser.lib
+        $tlink = @(
+            '/nologo', '/EHsc', '/O2', '/std:c++17', "/Fe:$trayOut"
+        ) + $traySources + @(
+            '/link', '/SUBSYSTEM:WINDOWS',
+            'ole32.lib', 'uuid.lib', 'comctl32.lib', 'shell32.lib',
+            'user32.lib', 'gdi32.lib', 'advapi32.lib', 'ksuser.lib'
+        )
+        & $cc.Path @tlink
         if ($LASTEXITCODE -ne 0) { throw "tray compile failed (exit $LASTEXITCODE)" }
     }
     Write-Host "built: $trayOut"

@@ -1,0 +1,199 @@
+// ui.cpp - Windows 11 look: runtime theming via uxtheme/DWM entry points.
+//
+// Resolved at runtime (GetModuleHandleW + GetProcAddress), so the DLL/tray
+// keep loading on Windows versions without these entry points: every
+// function degrades to plain defaults.
+#include "ui.h"
+
+#include <dwmapi.h>
+
+#pragma comment(lib, "dwmapi.lib")
+
+namespace new_asio {
+namespace ui {
+namespace {
+
+// uxtheme private entry point (stable since Windows 7).
+typedef HRESULT(WINAPI* PFNSWTA)(HWND, int, const void*, DWORD);
+
+// SetWindowThemeAttribute attributes used here.
+enum : int {
+    kTMA_DROPSHADOW = 2,   // BOOL value: drop shadow around the window
+    kTMA_APPMODE    = 14,  // int value: 0 default, 1 light, 2 dark
+};
+
+PFNSWTA swta() {
+    static PFNSWTA fn = []() -> PFNSWTA {
+        HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+        if (!ux) ux = LoadLibraryW(L"uxtheme.dll");
+        if (!ux) return nullptr;
+        return reinterpret_cast<PFNSWTA>(
+            GetProcAddress(ux, "SetWindowThemeAttribute"));
+    }();
+    return fn;
+}
+
+// CREATEACTCTXW exactly as Windows 11 defines it (minwinbase.h, build
+// 22000+): 80 bytes including the trailing dwCreationFlags. Passing a
+// smaller cbSize makes CreateActCtxW fail with ERROR_INVALID_PARAMETER -
+// verified with a standalone probe.
+struct ActCtxInfo {
+    DWORD   cbSize;                 // 0
+    LPCWSTR lpAssemblyDirectory;    // 4
+    LPCWSTR lpResourceName;         // 12
+    LPCWSTR lpApplicationName;      // 20
+    HMODULE hModule;                // 28
+    DWORD   Flags;                  // 36
+    BYTE*   pManifestBuffer;        // 40
+    ULONG   cbManifestBuffer;       // 48
+    ULONG   cbManifestBufferOwner;  // 52
+    void*   pfnRefActCtx;           // 56
+    DWORD   dwCreationFlags;        // 64, struct padded to 80
+};
+
+// A runtime manifest depending on comctl32 v6, the same XML every modern
+// app ships as a static resource. A static resource is not usable here:
+// MinGW objects and the CRT embed their own manifests and the linker drops
+// ours ("multiple non-default manifests").
+const wchar_t kCc6Manifest[] =
+    L"<assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>\n"
+    L"  <dependency>\n"
+    L"    <dependentAssembly>\n"
+    L"      <assemblyIdentity type='win32' "
+    L"name='Microsoft.Windows.Common-Controls' version='6.0.0.0' "
+    L"processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'/>\n"
+    L"    </dependentAssembly>\n"
+    L"  </dependency>\n"
+    L"</assembly>\n";
+
+// Buffer and context must outlive every control; both are process-wide.
+BYTE   g_manifestBytes[sizeof(kCc6Manifest)];
+HANDLE g_actCtx = nullptr;
+
+} // namespace
+
+void ensureModernControls() {
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    if (!kb) kb = GetModuleHandleW(L"kernel32.dll");
+    if (!kb) return;
+
+    typedef HANDLE(*PFNCREATE)(ActCtxInfo*);
+    typedef BOOL(*PFNACTIVATE)(HANDLE, ULONG_PTR*);
+    auto create = reinterpret_cast<PFNCREATE>(
+        GetProcAddress(kb, "CreateActCtxW"));
+    auto activate = reinterpret_cast<PFNACTIVATE>(
+        GetProcAddress(kb, "ActivateActCtx"));
+    if (!create || !activate) return;
+
+    if (!g_actCtx) {
+        memcpy(g_manifestBytes, kCc6Manifest, sizeof(kCc6Manifest));
+
+        ActCtxInfo cci = {};
+        cci.cbSize = sizeof(cci);              // 80 on Windows 11
+        cci.pManifestBuffer = g_manifestBytes;
+        cci.cbManifestBuffer = sizeof(kCc6Manifest);
+        cci.cbManifestBufferOwner = sizeof(kCc6Manifest);
+
+        g_actCtx = create(&cci);
+    }
+    if (!g_actCtx) return;
+
+    // Activation contexts are per-thread. The panel runs on its own thread,
+    // so activate on the CALLING thread every time; the call is refcounted.
+    ULONG_PTR cookie = 0;
+    activate(g_actCtx, &cookie);
+}
+
+bool systemDark() {
+    // The per-user "Choose your mode" switch (Settings > Personalise >
+    // Colours). 1 = light apps, 0 = dark.
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes"
+                      L"\\Personalize",
+                      0, KEY_READ, &key) != ERROR_SUCCESS)
+        return false;
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    DWORD type = 0;
+    const LONG r = RegQueryValueExW(key, L"AppsUseLightTheme", nullptr, &type,
+                                    reinterpret_cast<LPBYTE>(&value), &size);
+    RegCloseKey(key);
+    if (r != ERROR_SUCCESS || type != REG_DWORD) return false;
+    return value == 0;
+}
+
+bool themed() {
+    HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+    return ux != nullptr;
+}
+
+void applyMode(HWND hwnd, bool dark) {
+    if (auto fn = swta()) {
+        // Tell the theme engine which mode this window's controls use, so
+        // combos, checkboxes and buttons render with the right palette.
+        const int mode = dark ? 2 : 1;
+        fn(hwnd, kTMA_APPMODE, &mode, sizeof(mode));
+    }
+
+    // APP MODE is inherited by children only when they are created under an
+    // already-themed parent. These controls are created first and themed
+    // after, so each one needs its own theme. SetWindowTheme is the public
+    // uxtheme entry point and is what actually repaints a standard control
+    // (combo, checkbox, static) with the dark palette.
+    HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+    if (!ux) ux = LoadLibraryW(L"uxtheme.dll");
+    if (ux) {
+        typedef HRESULT(WINAPI* PFNSWTH)(HWND, PCWSTR, PCWSTR);
+        auto swth = reinterpret_cast<PFNSWTH>(
+            GetProcAddress(ux, "SetWindowTheme"));
+        if (swth) {
+            // DarkMode_Explorer is the documented dark theme for common
+            // controls; Explorer is the light/default one.
+            swth(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        }
+    }
+}
+
+BOOL CALLBACK applyModeChildProc(HWND child, LPARAM dark) {
+    applyMode(child, dark != FALSE);
+    return TRUE;
+}
+
+void applyModeToChildren(HWND hwnd) {
+    const BOOL dark = systemDark() ? TRUE : FALSE;
+    EnumChildWindows(hwnd, applyModeChildProc, dark);
+}
+
+void apply(HWND hwnd) {
+    const bool dark = systemDark();
+
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT(*PFNDWMSET)(HWND, DWORD, const void*, DWORD);
+        auto set = reinterpret_cast<PFNDWMSET>(
+            GetProcAddress(dwm, "DwmSetWindowAttribute"));
+        if (set) {
+            // Dark title bar to match the system mode (attr 19 old builds,
+            // 20 on 20H1+).
+            const DWORD darkMode = dark ? 1 : 0;
+            set(hwnd, 19, &darkMode, sizeof(darkMode));
+            set(hwnd, 20, &darkMode, sizeof(darkMode));
+            // 34 = DWMWA_WINDOW_CORNER_PREFERENCE: 2 = rounded (Win11).
+            const DWORD round = 2;
+            set(hwnd, 34, &round, sizeof(round));
+        }
+    }
+
+    if (auto fn = swta()) {
+        const int mode = dark ? 2 : 1;
+        fn(hwnd, kTMA_APPMODE, &mode, sizeof(mode));
+        const BOOL shadow = TRUE;
+        fn(hwnd, kTMA_DROPSHADOW, &shadow, sizeof(shadow));
+    }
+
+    applyModeToChildren(hwnd);
+}
+
+} // namespace ui
+} // namespace new_asio
