@@ -146,17 +146,26 @@ if (Test-Path (Join-Path $src 'TrayApp.cpp')) {
         } elseif (Test-Path $rcObj) {
             Remove-Item $rcObj -Force
         }
+        # Order matters: the resource object goes FIRST so ld keeps our
+        # manifest and drops the CRT default. If it comes after the sources,
+        # ld merges .rsrc and keeps the CRT manifest instead (no comctl32 v6
+        # dependency -> unthemed v5 controls). The "multiple non-default
+        # manifests" warning from ld is expected here.
         $targs = @(
             '-std=c++17', '-O2', '-mwindows', '-municode', '-o', $trayOut
-        ) + $traySources + @(
+        )
+        if (Test-Path $rcObj) { $targs += $rcObj }
+        $targs += $traySources + @(
             '-lole32', '-luuid', '-lcomctl32', '-lshell32', '-luser32',
             '-lgdi32', '-ladvapi32', '-lksuser',
             '-static', '-static-libgcc', '-static-libstdc++'
         )
-        if (Test-Path $rcObj) { $targs += $rcObj }
         & $cc.Path @targs
         if ($LASTEXITCODE -ne 0) { throw "tray compile failed (exit $LASTEXITCODE)" }
-        Patch-Manifest $trayOut
+        # The raw patcher is a fallback for exes built without the rc object;
+        # with app_res.o linked first the manifest is already correct, so
+        # skip it (it used to corrupt the resource tree).
+        if (-not (Test-Path $rcObj)) { Patch-Manifest $trayOut }
     } else {
         $tlink = @(
             '/nologo', '/EHsc', '/O2', '/std:c++17', "/Fe:$trayOut"
