@@ -188,8 +188,12 @@ void applyMode(HWND hwnd, bool dark, bool combo) {
         // checkbox/button parts but the combo part ignores it and keeps the
         // light (v5) palette, which is why the selects stayed white while
         // checkboxes went dark.
-        const wchar_t* theme = nullptr;
-        if (dark) theme = combo ? L"DarkMode_Combobox" : L"DarkMode_Explorer";
+        // Dark: dedicated comctl32 subthemes. Light: explicit Explorer /
+        // Combobox parts so a previous DarkMode_* stick does not linger when
+        // the user switches the system theme while the tray stays running.
+        const wchar_t* theme = dark
+            ? (combo ? L"DarkMode_Combobox" : L"DarkMode_Explorer")
+            : (combo ? L"Combobox" : L"Explorer");
         swth(hwnd, theme, nullptr);
     }
 }
