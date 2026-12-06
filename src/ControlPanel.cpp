@@ -114,9 +114,21 @@ struct PanelState {
     bool okDown = false;
     bool cancelHover = false;
     bool soundHover = false;
+    bool captionCloseHover = false;
     Palette pal = kLight;
     HBRUSH bgBrush = nullptr;   // panel surface brush for WM_CTLCOLOR*
 };
+
+// Custom title bar: strip height and the close-button square.
+constexpr int kCaptionH = 40;
+constexpr COLORREF kCaptionBg = RGB(0x18, 0x18, 0x18);
+// Close X hit rect (46x28) sits at the right end of the strip.
+bool inCaptionClose(HWND hwnd, POINT pt) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    RECT xb = {rc.right - 46, 6, rc.right - 6, 34};
+    return PtInRect(&xb, pt) != FALSE;
+}
 
 template <class T> void safeRelease(T*& p) {
     if (p) { p->Release(); p = nullptr; }
@@ -423,13 +435,52 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         FillRect(dc, &client, bg);
         DeleteObject(bg);
 
-        // Section headers + hairlines.
+        // Custom dark title bar: 40 px caption strip with the window title
+        // and a Win11-style X close button.
+        {
+            RECT cap = {0, 0, client.right, 40};
+            HBRUSH capBg = CreateSolidBrush(kCaptionBg);
+            FillRect(dc, &cap, capBg);
+            DeleteObject(capBg);
+            // Title.
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, s->pal.dark ? kPaletteDarkText : s->pal.text);
+            HGDIOBJ oldT = s->titleFont
+                               ? SelectObject(dc, s->titleFont) : nullptr;
+            RECT tr = {12, 0, client.right - 46, 40};
+            DrawTextW(dc, L"new_ASIO - Settings", -1, &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (oldT) SelectObject(dc, oldT);
+            // Close X: 46x28 hit rect; the glyph itself is 12x12, centred.
+            // Previous drawing used the whole rect for the diagonals, which
+            // made a stretched X across 28x28.
+            RECT xb = {client.right - 46, 6, client.right - 6, 34};
+            const COLORREF xbFill = s->captionCloseHover
+                                        ? RGB(0x5A, 0x5A, 0x5A)
+                                        : RGB(0x3A, 0x3A, 0x3A);
+            HBRUSH xbBrush = CreateSolidBrush(xbFill);
+            FillRect(dc, &xb, xbBrush);
+            DeleteObject(xbBrush);
+            // Glyph centred in the rect, 12x12.
+            const int cx = (xb.left + xb.right) / 2;
+            const int cy = (xb.top + xb.bottom) / 2;
+            HPEN xPen = CreatePen(PS_SOLID, 1, RGB(0xC8, 0xC8, 0xC8));
+            HGDIOBJ oldPen = SelectObject(dc, xPen);
+            MoveToEx(dc, cx - 6, cy - 6, nullptr);
+            LineTo(dc, cx + 6, cy + 6);
+            MoveToEx(dc, cx + 6, cy - 6, nullptr);
+            LineTo(dc, cx - 6, cy + 6);
+            SelectObject(dc, oldPen);
+            DeleteObject(xPen);
+        }
+
+        // Section headers + hairlines (shifted down by the caption strip).
         if (s->titleFont) {
             HFONT old = (HFONT)SelectObject(dc, s->titleFont);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, s->pal.text);
             for (const Section& sec : kSections) {
-                TextOutW(dc, 24, sec.titleY, sec.title,
+                TextOutW(dc, 24, sec.titleY + kCaptionH, sec.title,
                          static_cast<int>(wcslen(sec.title)));
             }
             SelectObject(dc, old);
@@ -437,8 +488,8 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         for (const Section& sec : kSections) {
             HPEN pen = CreatePen(PS_SOLID, 1, s->pal.divider);
             HGDIOBJ oldPen = SelectObject(dc, pen);
-            MoveToEx(dc, 24, sec.sepY, nullptr);
-            LineTo(dc, client.right - 24, sec.sepY);
+            MoveToEx(dc, 24, sec.sepY + kCaptionH, nullptr);
+            LineTo(dc, client.right - 24, sec.sepY + kCaptionH);
             SelectObject(dc, oldPen);
             DeleteObject(pen);
         }
@@ -558,7 +609,39 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             s->soundHover = overSound;
             InvalidateRect(item(hwnd, kIdSoundCpl), nullptr, TRUE);
         }
+        // Custom caption close X: hover repaint + hand cursor.
+        const bool overX = inCaptionClose(hwnd, pt);
+        if (overX != s->captionCloseHover) {
+            s->captionCloseHover = overX;
+            RECT cap = {0, 0, 200, kCaptionH};   // narrow band, full width
+            GetClientRect(hwnd, &cap);
+            InvalidateRect(hwnd, &cap, TRUE);
+        }
+        if (overX) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return 0;
+        }
         return 0;
+    }
+
+    // Custom borderless caption: the strip moves the window, the X closes.
+    case WM_NCHITTEST: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        ScreenToClient(hwnd, &pt);
+        if (pt.y < kCaptionH) {
+            if (inCaptionClose(hwnd, pt)) return HTCLIENT;   // our own X
+            return HTCAPTION;   // drag the window by the strip
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    case WM_LBUTTONDOWN: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        if (s && pt.y < kCaptionH && inCaptionClose(hwnd, pt)) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
     }
 
     case WM_SETCURSOR: {
@@ -986,9 +1069,9 @@ bool showControlPanel(HWND owner) {
     // their GUI thread without passing a window, so take the active one.
     if (!owner) owner = GetActiveWindow();
 
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    RECT rc = {0, 0, 560, 498};
-    AdjustWindowRectEx(&rc, style, FALSE, 0);
+    // Window size: plain client size (the custom title bar lives inside the
+    // client area now; the 40 px strip was added to the height).
+    RECT rc = {0, 0, 560, 498 + kCaptionH};
     const int ww = rc.right - rc.left;
     const int wh = rc.bottom - rc.top;
 
@@ -1000,7 +1083,8 @@ bool showControlPanel(HWND owner) {
     const int y = anchor.top + ((anchor.bottom - anchor.top) - wh) / 2;
 
     state.hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, kClassName,
-                                 L"new_ASIO - Settings", style, x, y, ww, wh, owner, nullptr,
+                                 L"new_ASIO - Settings",
+                                 WS_POPUP, x, y, ww, wh, owner, nullptr,
                                  inst, nullptr);
     if (!state.hwnd) {
         UnregisterClassW(kClassName, inst);
@@ -1023,46 +1107,51 @@ bool showControlPanel(HWND owner) {
     PanelState* s = &state;
     const int m = 24;
     const int fullW = 560 - m * 2;
+    // Custom dark title bar (see WM_PAINT/WM_NCHITTEST in panelProc):
+    // borderless window, 40 px caption strip at the top of the client area.
+    // All controls below are shifted down by kCaptionH so none hides under
+    // the strip (the old white gap was the old caption; now the strip is
+    // drawn over them unless we move them).
     const DWORD combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
     // Output section.
-    makeControl(s, L"COMBOBOX", L"", combo, m, 38, fullW, 300, kIdRender);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 66, fullW, 20,
+    makeControl(s, L"COMBOBOX", L"", combo, m, 38 + kCaptionH, fullW, 300, kIdRender);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 66 + kCaptionH, fullW, 20,
                 kIdRenderInfo);
 
     // Input section.
     makeControl(s, L"BUTTON", L"Record what is playing (loopback) instead of a microphone",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m, 130, fullW - 8, 22, kIdLoopback);
-    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 162, 96, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 158, fullW - 100, 300, kIdCapture);
-    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 194, 96, 20, 0);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 130 + kCaptionH, fullW - 8, 22, kIdLoopback);
+    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 162 + kCaptionH, 96, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 158 + kCaptionH, fullW - 100, 300, kIdCapture);
+    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 194 + kCaptionH, 96, 20, 0);
     // Info line under the input pickers. It describes BOTH states (micro
     // or loopback device), so it gets the full width and a taller box:
     // long device names ellipsized instead of overwriting the row below.
-    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 190, fullW - 100, 300, kIdLoopbackDevice);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 222, fullW, 24,
+    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 190 + kCaptionH, fullW - 100, 300, kIdLoopbackDevice);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 222 + kCaptionH, fullW, 24,
                 kIdCaptureInfo);
 
     // Buffer section.
-    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 288, 92, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 284, 132, 300, kIdBuffer);
-    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 288, 92, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 284, 132, 300, kIdRate);
+    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 288 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 284 + kCaptionH, 132, 300, kIdBuffer);
+    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 288 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 284 + kCaptionH, 132, 300, kIdRate);
     makeControl(s, L"BUTTON", L"Force this buffer size (ignore the host's choice)",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m, 320, fullW - 8, 22, kIdForceBuffer);
-    makeControl(s, L"STATIC", L"", SS_LEFT, m, 350, fullW, 22, kIdLatencyInfo);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 320 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 350 + kCaptionH, fullW, 22, kIdLatencyInfo);
 
     // Footer note.
     makeControl(s, L"STATIC",
                 L"Applied when the host restarts the driver. Hosts that support it are "
                 L"asked to restart automatically after OK.",
-                SS_LEFT, m, 396, fullW, 34, 0);
+                SS_LEFT, m, 396 + kCaptionH, fullW, 34, 0);
 
     // Button row: owner-drawn accent OK, secondary Cancel, plain sound button.
-    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 440, 184, 32, kIdSoundCpl);
+    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 440 + kCaptionH, 184, 32, kIdSoundCpl);
     SetWindowTextW(item(state.hwnd, kIdSoundCpl), L"Windows sound settings...");
-    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 440, 92,
+    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 440 + kCaptionH, 92,
                 32, kIdOkBtn);
-    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 440, 88,
+    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 440 + kCaptionH, 88,
                 32, kIdCancelBtn);
 
     fillDeviceCombo(item(state.hwnd, kIdRender), state.renderDevices,
