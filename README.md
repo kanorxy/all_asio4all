@@ -1,189 +1,189 @@
 # new_ASIO
 
-[![☕ Поддержать](https://img.shields.io/badge/☕_Buy_Me_a_Coffee-Boosty-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://boosty.to/nossares)
+[![☕ Buy Me a Coffee](https://img.shields.io/badge/☕_Buy_Me_a_Coffee-Boosty-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://boosty.to/nossares)
 [![Boosty](https://img.shields.io/badge/Boosty-nossares-F15C2C?style=for-the-badge)](https://boosty.to/nossares)
 
 [GitHub repo](https://github.com/kanorxy/all_asio4all)
 
-ASIO-драйвер для встроенной звуковой карты Windows, который **не захватывает
-устройство монопольно**. Пока гитарный процессор работает через ASIO, браузер,
-Discord и плеер продолжают играть.
+An ASIO driver for the built-in Windows sound card that **does not take exclusive
+control of the device**. While your guitar processor runs through ASIO, the
+browser, Discord and media players keep playing.
 
-Это автономный пакет: готовая DLL, установщик и исходники. Переносится на другую
-машину копированием папки, ничего доустанавливать не нужно.
+It is a self-contained package: ready-built DLL, installer and sources. Move it to
+another machine by copying the folder; nothing else needs to be installed.
 
 ---
 
-## Установка на новую систему
+## Install on a new system
 
-1. Распакуй архив в любую папку (флешка, сеть, облако - как удобно).
-2. Запусти **`Install.cmd`** двойным кликом.
-3. Windows спросит разрешение администратора - соглась.
-4. Открой настройки аудио в программе, выбери устройство **`new_ASIO`**.
-5. Если программа уже была запущена - перезапусти её.
+1. Unzip the archive to any folder (USB stick, network share, cloud - whatever suits).
+2. Double-click **`Install.cmd`**.
+3. Windows will ask for administrator permission - approve it.
+4. Open the audio settings in your program and select the **`new_ASIO`** device.
+5. If the program was already running - restart it.
 
-Всё. Ставить компилятор, SDK или что-то ещё не нужно: DLL собрана статически и
-зависит только от системных библиотек Windows.
+That's it. No compiler, SDK or anything else to install: the DLL is built
+statically and depends only on system libraries.
 
-### Панель управления в трее
+### Tray control panel
 
-После установки в области уведомлений появляется иконка **new_ASIO** (синий круг
-с волной). Она работает **всегда**, независимо от того, запущена ли программа:
-DAW можно не открывать.
+After installation, a **new_ASIO** icon (blue circle with a wave) appears in the
+notification area. It works **always**, whether the program is running or not:
+you don't need to open the DAW.
 
-- **Левый клик** или двойной клик - открыть настройки драйвера.
-- **Правый клик** - меню:
-  - `Settings...` - панель настроек;
-  - `Record what is playing (loopback)` - быстрое переключение входа;
-  - `Windows sound settings...` - системные настройки звука;
-  - `Start with Windows` - автозапуск трея при входе в систему;
+- **Left click** or double-click - open the driver settings.
+- **Right click** - menu:
+  - `Settings...` - the settings panel;
+  - `Record what is playing (loopback)` - quick input toggle;
+  - `Windows sound settings...` - system sound settings;
+  - `Start with Windows` - start the tray at login;
   - `About`, `Exit`.
 
-Иконка ставится в `%LOCALAPPDATA%\new_ASIO\new_ASIO_tray.exe` и запускается
-установщиком. Второй экземпляр не запускается: повторный запуск просто
-открывает панель уже работающего трея.
+The icon is installed to `%LOCALAPPDATA%\new_ASIO\new_ASIO_tray.exe` and started
+by the installer. A second instance never starts: running it again just opens the
+panel of the already-running tray.
 
-**Windows 11 прячет новые иконки.** Сразу после установки иконка может оказаться
-в скрытой области - нажми `^` слева от часов и перетащи её на панель, чтобы
-держать на виду. Это поведение Windows, а не программы.
+**Windows 11 hides new icons.** Right after install, the icon may end up in the
+hidden area - click `^` next to the clock and drag it onto the taskbar to keep it
+visible. That is Windows behaviour, not the program's.
 
-Если трей не нужен, закрой его через `Exit` в меню; автозапуск выключается там
-же. Удаляется вместе с драйвером через `Uninstall.cmd`.
+If you don't want the tray, close it via `Exit` in the menu; autostart is turned
+off in the same place. It is removed together with the driver by `Uninstall.cmd`.
 
-### Записать звук из браузера
+### Record audio from the browser
 
-Открой настройки из трея (левый клик по иконке) и включи галочку
-**`Record what is playing (loopback) instead of a microphone`**. Подробности -
-в разделе «Запись того, что играет: loopback».
+Open the settings from the tray (left-click the icon) and tick
+**`Record what is playing (loopback) instead of a microphone`**. Details in the
+"Recording what is playing: loopback" section.
 
-Ту же галочку можно переключить из меню трея, не открывая панель.
+The same checkbox can be toggled from the tray menu without opening the panel.
 
-### Проверить, что встало
+### Verify the install
 
-Запусти **`Check.cmd`**. Покажет, лежит ли DLL на месте, зарегистрирована ли она,
-что стоит в настройках и какие ASIO-драйверы видит система.
+Run **`Check.cmd`**. It shows whether the DLL is in place, whether it is
+registered, what the settings are, and which ASIO drivers the system sees.
 
-### Удалить
+### Uninstall
 
-Запусти **`Uninstall.cmd`**.
+Run **`Uninstall.cmd`**.
 
 ---
 
-## Что внутри
+## What's inside
 
 ```
-Install.cmd        установка двойным кликом (спросит права администратора)
-Uninstall.cmd      удаление
-Check.cmd          проверка состояния, права администратора не нужны
-install.ps1        логика установки, вызывается из Install.cmd
-uninstall.ps1      логика удаления
-check.ps1          логика проверки
-build.ps1          пересборка из исходников и установка (не обязательна)
-new_ASIO64.dll     готовая 64-битная DLL
-new_ASIO_tray.exe  панель управления в области уведомлений
-README.md          этот файл
-tone_test.html     страница с тестовым тоном 1 кГц для проверки loopback
-src\               исходники
-  AsioInterface.h    ASIO 2.3 ABI, сверен с asio.h из SDK
-  AsioDriver.h/.cpp  реализация IASIO, буферы, поток колбэков
-  WasapiEngine.h/.cpp shared-mode движок, IAudioClient3, MMCSS, loopback-захват
-  ControlPanel.h/.cpp панель: устройства, loopback, буфер, частота
-  TrayApp.cpp        иконка в трее, меню, автозапуск
-  Settings.h/.cpp    настройки в HKCU\SOFTWARE\new_ASIO
-  RingBuffer.h       lock-free SPSC кольцо
-  Resampler.h        polyphase-ресемплер с окном Кайзера
-  AsioDebug.h        опциональная трассировка (только при -DASIO_DEBUG_LOG)
-  Exports.cpp        ASIOInit и COM-регистрация
-  new_ASIO.def       список экспортов
-  asio_capture_only_test.cpp     тест: слушает вход, ничего не играет
-  asio_loopback_capture_test.cpp тест: играет тон и читает его со входа
-  asio_echo_test.cpp             тест: задержка вход-выход через драйвер
-  endpoint_echo_test.cpp         тест: эхо самого устройства, без ASIO
-  loopback_gain_test.cpp         тест: уровень loopback, без ASIO
-  list_endpoints.cpp             список устройств с id и состоянием
+Install.cmd        double-click install (asks for admin rights)
+Uninstall.cmd      uninstall
+Check.cmd          status check, no admin rights needed
+install.ps1        install logic, called by Install.cmd
+uninstall.ps1      uninstall logic
+check.ps1          check logic
+build.ps1          rebuild from sources and install (optional)
+new_ASIO64.dll     ready-built 64-bit DLL
+new_ASIO_tray.exe  notification-area control panel
+README.md          this file
+tone_test.html     page with a 1 kHz test tone for checking loopback
+src\               sources
+  AsioInterface.h    ASIO 2.3 ABI, checked against SDK asio.h
+  AsioDriver.h/.cpp  IASIO implementation, buffers, callback thread
+  WasapiEngine.h/.cpp shared-mode engine, IAudioClient3, MMCSS, loopback capture
+  ControlPanel.h/.cpp panel: devices, loopback, buffer, sample rate
+  TrayApp.cpp        tray icon, menu, autostart
+  Settings.h/.cpp    settings in HKCU\SOFTWARE\new_ASIO
+  RingBuffer.h       lock-free SPSC ring
+  Resampler.h        polyphase resampler with a Kaiser window
+  AsioDebug.h        optional tracing (only with -DASIO_DEBUG_LOG)
+  Exports.cpp        ASIOInit and COM registration
+  new_ASIO.def       export list
+  asio_capture_only_test.cpp     test: listens to the input, plays nothing
+  asio_loopback_capture_test.cpp test: plays a tone and reads it back from the input
+  asio_echo_test.cpp             test: input-to-output latency through the driver
+  endpoint_echo_test.cpp         test: the device's own echo, without ASIO
+  loopback_gain_test.cpp         test: loopback level, without ASIO
+  list_endpoints.cpp             list devices with ids and state
 ```
 
-SHA256 DLL в этом пакете: `B61EF24284E7C941DCD343AD7CBDBA1E8B1C263F10F8F5FF1226D7A0C93C2166`
-SHA256 трея:              `60CA65F6BE283C56DB9422EAD1F67B431315C5AF24E35366D034268895EC5888`
+SHA256 of the DLL in this package: `B61EF24284E7C941DCD343AD7CBDBA1E8B1C263F10F8F5FF1226D7A0C93C2166`
+SHA256 of the tray:                `60CA65F6BE283C56DB9422EAD1F67B431315C5AF24E35366D034268895EC5888`
 
 ---
 
-## Требования
+## Requirements
 
-- **64-битная Windows** (10 или 11). 32-битная не поддерживается: сборка только x64.
-- Права администратора при установке.
-- Больше ничего.
+- **64-bit Windows** (10 or 11). 32-bit is not supported: x64 builds only.
+- Administrator rights during install.
+- Nothing else.
 
-Драйвер ставится в `C:\Program Files\Common Files\ASIO\new_ASIO64.dll` и
-регистрируется в `HKLM\SOFTWARE\ASIO\new_ASIO`. Это стандартные места, которые
-сканируют все ASIO-хосты.
-
----
-
-## Как выбираются устройства
-
-Драйвер берёт **устройство вывода и устройство записи по умолчанию** из настроек
-Windows (`GetDefaultAudioEndpoint`). Вход и выход независимы: можно писать с
-линейного входа Realtek и выводить в USB-интерфейс одновременно.
-
-Если нужен другой вход или выход - поменяй устройство по умолчанию в
-`Панель управления -> Звук`, затем перезапусти программу. Либо открой панель
-драйвера (`Configure` в хосте) и выбери устройство списком.
+The driver installs to `C:\Program Files\Common Files\ASIO\new_ASIO64.dll` and
+registers under `HKLM\SOFTWARE\ASIO\new_ASIO`. These are the standard places every
+ASIO host scans.
 
 ---
 
-## Запись того, что играет: loopback
+## How devices are chosen
 
-Это главный сценарий, ради которого всё делалось. В панели драйвера есть
-галочка **`Record what is playing (loopback) instead of a microphone`**.
+The driver takes the **default render and default capture devices** from Windows
+settings (`GetDefaultAudioEndpoint`). Input and output are independent: you can
+capture from a Realtek line-in and render to a USB interface at the same time.
 
-Включена - вход ASIO несёт **то, что играет на выбранном устройстве вывода**:
-вкладка браузера, плеер, YouTube, Discord, другая программа. Микрофон при этом
-не нужен, кабель не нужен, `Стерео микшер` включать не нужно.
+If you need a different input or output - change the default device in
+`Control Panel -> Sound`, then restart the program. Or open the driver panel
+(`Configure` in the host) and pick a device from the list.
 
-Выключена - вход работает как обычный микрофонный, как раньше.
+---
+
+## Recording what is playing: loopback
+
+This is the main scenario the whole thing was built for. The driver panel has a
+checkbox **`Record what is playing (loopback) instead of a microphone`**.
+
+When it is on, the ASIO input carries **whatever is playing on the selected
+render device**: a browser tab, a player, YouTube, Discord, another program. No
+microphone needed, no cable needed, no "Stereo Mix" to enable.
+
+When it is off, the input works like a normal microphone, as before.
 
 ```
-Вход (Input)
+Input
   [x] Record what is playing (loopback) instead of a microphone
-      Microphone        [ Стерео микшер (Realtek(R) Audio)  v ]   <- неактивен
+      Microphone        [ Stereo Mix (Realtek(R) Audio)  v ]   <- inactive
       Loopback source   [ Default (follow Windows)           v ]
-      Динамики (USB Audio Device) - 2 ch, 48000 Hz  [loopback: records what is playing]
+      Speakers (USB Audio Device) - 2 ch, 48000 Hz  [loopback: records what is playing]
 ```
 
-`Loopback source` - это **устройство вывода**, а не входа. Писать нужно с того
-выхода, куда реально играет браузер. Если браузер играет в наушники, а драйвер
-пишет с `Default`, а по умолчанию стоят колонки - запишется тишина. Выбери в
-списке те же наушники.
+`Loopback source` is a **render device**, not a capture one. You must capture from
+the output where the browser actually plays. If the browser plays through
+headphones while the driver captures from `Default` and the default is speakers -
+you will record silence. Pick the same headphones in the list.
 
-Что важно знать:
+What matters:
 
-- **Пишется только звук, идущий в это устройство.** Если браузер выводит звук в
-  другое устройство, loopback его не увидит.
-- **Тишина пишется как тишина.** Когда ничего не играет, вход отдаёт нули, а не
-  зависает. Дорожка будет пустой, но запись не сорвётся.
-- **Задержка входа около 14 мс** при буфере 128 и проекте 44100. Это буфер плюс
-  один период движка Windows. Хост видит её через `getLatencies()` и по ней
-  выравнивает дорожку.
-- **Не включай мониторинг на дорожке, которая пишет loopback.** Это главная
-  ловушка. Браузер играет сам, и если дорожка ещё и прослушивает свой вход, ты
-  услышишь оригинал плюс его копию с задержкой - то есть эхо. Мониторинг нужен
-  для живой игры с микрофона, а при записи с выхода его надо выключить
+- **Only sound going to this device is recorded.** If the browser outputs to
+  another device, loopback will not see it.
+- **Silence is recorded as silence.** When nothing plays, the input returns zeros
+  rather than stalling. The track will be empty, but the recording won't break.
+- **Input latency is about 14 ms** at buffer 128 and a 44100 project. That is the
+  buffer plus one engine period of Windows. The host sees it via `getLatencies()`
+  and aligns the track accordingly.
+- **Do not enable monitoring on a track recording loopback.** This is the main
+  trap. The browser plays by itself, and if the track also listens to its input,
+  you hear the original plus a delayed copy - that is echo. Monitoring is for
+  live microphone input; when capturing from an output, turn it off
   (`Monitor Off`).
-- **Уровень loopback бывает выше исходного.** На Realtek loopback отдаёт около
-  1.94x (примерно +5.8 dB) от того, что подано в устройство. Это поведение
-  Windows/Realtek, а не драйвера: замерено обычным WASAPI-клиентом без ASIO
-  (`src\loopback_gain_test.cpp`). Драйвер ничего не добавляет и не убирает.
-  Если запись клиппует, уменьши громкость устройства или входную громкость
-  дорожки.
-- **Частота проекта не обязана совпадать** с частотой устройства. Проект 44100
-  при устройстве 48000 работает: вход ресемплируется тем же polyphase-фильтром,
-  что и выход.
+- **Loopback level can be higher than the source.** On Realtek, loopback returns
+  about 1.94x (roughly +5.8 dB) of what is fed to the device. That is Windows/
+  Realtek behaviour, not the driver's: measured with an ordinary WASAPI client
+  without ASIO (`src\loopback_gain_test.cpp`). The driver neither adds nor removes
+  anything. If the recording clips, lower the device volume or the track's input
+  gain.
+- **The project rate does not have to match** the device rate. A 44100 project
+  with a 48000 device works: the input is resampled by the same polyphase filter
+  as the output.
 
-### Проверить, что loopback работает
+### Verify loopback works
 
-В пакете есть готовые тесты, но их нужно собрать (компилятор нужен только для
-них, не для драйвера):
+The package has ready-made tests; they need to be built (the compiler is only
+needed for them, not for the driver):
 
 ```powershell
 g++ -std=c++17 -O2 -o asio_capture_only_test.exe src\asio_capture_only_test.cpp -lole32 -luuid -lksuser -static
@@ -194,17 +194,17 @@ g++ -std=c++17 -O2 -o loopback_gain_test.exe src\loopback_gain_test.cpp -lole32 
 g++ -std=c++17 -O2 -o list_endpoints.exe src\list_endpoints.cpp -lole32 -luuid -static
 ```
 
-Затем: открой `tone_test.html` в браузере, нажми `Play 1 kHz`, и запусти
+Then: open `tone_test.html` in a browser, press `Play 1 kHz`, and run
 
 ```
 asio_capture_only_test.exe "C:\Program Files\Common Files\ASIO\new_ASIO64.dll" 4 44100 1000
 ```
 
-Ожидаемый результат - `VERDICT: PASS` и уровень около `-9.1 dBFS` на 1000 Hz.
-Этот тест ничего не играет сам: он только слушает вход, поэтому доказывает именно
-путь из браузера.
+Expected result - `VERDICT: PASS` and a level around `-9.1 dBFS` at 1000 Hz.
+This test plays nothing itself: it only listens to the input, so it proves exactly
+the browser path.
 
-Полный тест, который сам играет тон и сам же читает его со входа:
+The full test that plays the tone and reads it back from the input:
 
 ```
 asio_loopback_capture_test.exe "C:\Program Files\Common Files\ASIO\new_ASIO64.dll" 3 44100
@@ -212,229 +212,237 @@ asio_loopback_capture_test.exe "C:\Program Files\Common Files\ASIO\new_ASIO64.dl
 
 ---
 
-## Латентность
+## Latency
 
-**~21 мс** round trip. Это ограничение Windows, а не драйвера.
+**~21 ms** round trip. That is a Windows limitation, not the driver's.
 
-На тестовой машине `IAudioClient3::GetSharedModeEnginePeriod` возвращает
-`min = fundamental = max = 480` кадров (10 мс) и на Realtek, и на USB Audio
-Device. Железо умеет 3 мс, но shared-клиенту Windows не разрешает просить
-короче. Проверены `AUDCLNT_STREAMOPTIONS_RAW`, `MATCH_FORMAT`,
-`SetClientProperties` - период не двигается.
+On the test machine `IAudioClient3::GetSharedModeEnginePeriod` returns
+`min = fundamental = max = 480` frames (10 ms) on both Realtek and USB Audio
+Device. The hardware can do 3 ms, but Windows does not allow a shared client to
+ask for shorter. `AUDCLNT_STREAMOPTIONS_RAW`, `MATCH_FORMAT` and
+`SetClientProperties` were checked - the period does not move.
 
-| Режим | Задержка | Звук везде |
+| Mode | Latency | Sound everywhere |
 |---|---|---|
-| new_ASIO (shared) | ~21 мс | да |
-| ASIO4ALL (exclusive) | ~6 мс | нет |
+| new_ASIO (shared) | ~21 ms | yes |
+| ASIO4ALL (exclusive) | ~6 ms | no |
 
-Выбор такой: либо звук везде, либо 6 мс. Одновременно - только через
-kernel-mode miniport с подписью Microsoft, это отдельный проект.
+The choice is: either sound everywhere, or 6 ms. Both at once only through a
+kernel-mode miniport signed by Microsoft, which is a separate project.
 
 ---
 
-## Если не работает
+## Troubleshooting
 
-**Драйвер не появился в списке программы.**
-Запусти `Check.cmd`. Если пишет `Registered: no` - установка не прошла, скорее
-всего не дали права администратора. Запусти `Install.cmd` ещё раз.
+**The driver does not appear in the program's list.**
+Run `Check.cmd`. If it says `Registered: no`, the install did not complete, most
+likely admin rights were not granted. Run `Install.cmd` again.
 
-**Драйвер в списке есть, но программа пишет "No device" или сбрасывает выбор.**
-Перезапусти программу. Список ASIO-устройств читается один раз при старте.
+**The driver is in the list, but the program says "No device" or resets the choice.**
+Restart the program. The ASIO device list is read once at startup.
 
-**Не стартует, звука нет.**
-Проверь, не держит ли устройство ASIO4ALL. Пока хост сидит на `asio4all64.dll`,
-даже обычный `IAudioClient::Initialize` возвращает `0x8889000A`
-(`AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`). Закрой такой процесс и попробуй снова.
+**It does not start, no sound.**
+Check whether ASIO4ALL is holding the device. While a host is attached to
+`asio4all64.dll`, even a plain `IAudioClient::Initialize` returns `0x8889000A`
+(`AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`). Close such a process and try again.
 
-**Нет входа, хотя микрофон подключён.**
-Драйвер работает и без микрофона: если устройств записи нет или они отключены в
-Windows, он поднимается как устройство вывода, а входные буферы заполняются
-тишиной. Включи устройство записи в параметрах звука Windows.
+**No input, although a microphone is plugged in.**
+The driver works without a microphone: if there are no capture devices or they
+are disabled in Windows, it comes up as a render-only device and the input
+buffers are filled with silence. Enable the capture device in Windows sound
+settings.
 
-**Включил loopback, но записывается тишина.**
-Пишется только то, что играет в **выбранное** устройство вывода. Проверь две
-вещи: `Loopback source` в панели указывает на то устройство, куда реально играет
-браузер, и браузер не переключился на другое устройство (это бывает при
-подключении наушников). Если сомневаешься - поставь `Default (follow Windows)` и
-убедись, что в Windows устройством по умолчанию стоит нужный выход.
+**Loopback is on, but silence is recorded.**
+Only what plays to the **selected** render device is recorded. Check two things:
+that `Loopback source` in the panel points at the device where the browser
+actually plays, and that the browser has not switched to another device (this
+happens when headphones are plugged in). If unsure - set `Default (follow Windows)`
+and make sure the right output is the Windows default.
 
-**Звук в браузере двоится, слышно эхо.**
-Сначала проверь, виноват ли драйвер. Тест говорит с WASAPI напрямую, без ASIO,
-без DAW и без браузера: играет один щелчок 2 мс и считает, сколько копий вернётся.
+**Browser sound doubles, echo is audible.**
+First check whether the driver is to blame. The test talks to WASAPI directly,
+without ASIO, without a DAW and without a browser: it plays one 2 ms click and
+counts how many copies come back.
 
 ```
 endpoint_echo_test.exe 1.2
 ```
 
-- `ONE copy` - устройство чистое, дело не в нём.
-- `N COPIES` - **эхо делает само устройство**, драйвер тут ни при чём.
+- `ONE copy` - the device is clean, it is not the cause.
+- `N COPIES` - **the device itself makes the echo**; the driver is not involved.
 
-Проверено на этой машине: `Динамики (Realtek)` вернули 16 копий, а
-`Динамики (USB Audio Device)` - ровно одну с корреляцией 1.000. Причина -
-включённые «улучшения звука» Realtek (APO: `RltkAPOU64.dll`, `RltkAPOU642.dll`,
-приложение Realtek Audio Console).
+Checked on this machine: `Speakers (Realtek)` returned 16 copies, while
+`Speakers (USB Audio Device)` returned exactly one with correlation 1.000. The
+cause is Realtek's enabled "sound enhancements" (APO: `RltkAPOU64.dll`,
+`RltkAPOU642.dll`, Realtek Audio Console app).
 
-Лечится так, по порядку:
+Fixes, in order:
 
-1. Переключи вывод на другое устройство (в тесте - USB). Эхо исчезает сразу.
-2. Либо выключи улучшения: `Параметры -> Звук -> устройство -> Дополнительно ->
-   Улучшения звука -> Выкл`, или отключи эффекты в Realtek Audio Console.
-3. Проверь, не включено ли «Прослушивать с данного устройства» в свойствах
-   устройства записи, и не нужен ли «Стерео микшер».
+1. Switch output to another device (in the test - USB). The echo disappears at once.
+2. Or turn off the enhancements: `Settings -> Sound -> device -> Advanced ->
+   Sound enhancements -> Off`, or disable the effects in Realtek Audio Console.
+3. Check that "Listen to this device" is not enabled in the capture device
+   properties, and that "Stereo Mix" is not needed.
 
-Если эхо есть только при записи в DAW, а `endpoint_echo_test` показывает
-`ONE copy` - тогда виноват мониторинг дорожки:
+If the echo only happens when recording into a DAW, but `endpoint_echo_test`
+shows `ONE copy`, then the track's monitoring is to blame:
 
-- правый клик по кнопке мониторинга на дорожке -> `Monitor Off`, либо
-- выдели дорожку и переключи мониторинг в `Off` (шорткат циклит
+- right-click the monitor button on the track -> `Monitor Off`, or
+- select the track and set monitoring to `Off` (the shortcut cycles
   `Auto / On / Off`).
 
-Важно: `Monitor Auto` НЕ помогает. Auto означает «armed-дорожка играет свой
-вход», а дорожка как раз armed - то есть эхо останется. Нужен именно `Off`.
+Note: `Monitor Auto` does NOT help. Auto means "an armed track plays its input",
+and the track is exactly armed - so the echo stays. You need `Off`.
 
-Проверить, что драйвер не добавляет лишнюю копию и не отдаёт большую задержку:
+To check that the driver adds no extra copy and reports reasonable latency:
 
 ```
 asio_echo_test.exe "C:\Program Files\Common Files\ASIO\new_ASIO64.dll" 4 44100
 ```
 
-Ожидаемый результат - `exactly ONE copy` и `host-reported latency` около 14 мс.
-Если там `MULTIPLE COPIES` - это уже баг драйвера, присылай вывод.
+Expected result - `exactly ONE copy` and `host-reported latency` around 14 ms.
+If it says `MULTIPLE COPIES`, that is a driver bug - send the output.
 
-**Loopback пишет, но с задержкой относительно транспорта.**
-Это ожидаемо: loopback отдаёт данные периодами движка Windows, поэтому вход
-отстаёт примерно на 14 мс. Хост выравнивает дорожку по транспорту при записи;
-если нужно вручную - сдвинь клип на это значение.
+**Loopback records, but lags behind the transport.**
+This is expected: loopback delivers data in Windows engine periods, so the input
+lags by about 14 ms. The host aligns the track to the transport when recording;
+if you need it manually - shift the clip by that amount.
 
-**Хрип или щёлкает.**
-Увеличь размер буфера в настройках программы (например, со 128 до 256 или 512).
-Меньший буфер требует более стабильного планировщика.
-
----
-
-## Что было починено
-
-Первая версия скрепела. Причин оказалось пять, все в коде драйвера, каждая
-находилась замером:
-
-| # | Баг | Что слышно |
-|---|---|---|
-| 1 | Кольцо меньше, чем `GetBuffer` просит за раз | провалы в звуке |
-| 2 | `sleep_until` с гранулярностью 15.6 мс | рваный звук |
-| 3 | `serviceRender` забирал весь буфер сразу | щелчки |
-| 4 | Поток колбэков без MMCSS | пропуски под нагрузкой |
-| 5 | `-static_cast<LONGLONG>(ns/100)` давало `-1` | колбэки в 19 раз чаще нормы |
-
-Пятый был самым злым: таймер получал `due = -1` (сработать немедленно) вместо
-`-26632`, и драйвер гнал колбэки со скоростью 230 000 Гц вместо 48 000.
-
-### Вторая волна: транспорт не ехал
-
-Симптом: звук в реальном времени есть, но MIDI не играет и запись создаёт
-пустой файл.
-
-| # | Баг | Почему |
-|---|---|---|
-| 6 | `ASIOTime` объявлен не по SDK | `samplePosition` был `long long` вместо `ASIOSamples {hi, lo}`. Хост читал половины в обратном порядке и получал мусор вместо позиции транспорта |
-| 7 | `bufferSwitchTimeInfo` не вызывался вообще | Cubase берёт транспорт только оттуда. Работал лишь прямой мониторинг через `bufferSwitch` |
-| 8 | `setSampleRate` возвращал `ASE_InvalidMode` при работающем драйвере | Частота проекта 44100 не применялась, движок оставался на 48000 |
-| 9 | Кольцо входа было мало для записи | Endpoint отдаёт пакетами по 480 кадров, ASIO выедает по 128. Кольцо переполнялось на каждом пакете |
-| 10 | Ресемплер выхода был настроен, но не вызывался | 44100 кадров/с входили в кольцо, endpoint съедал 48000. Кольцо опустошалось за ~0.7 с |
-
-### Третья волна: шум
-
-| # | Баг | Почему |
-|---|---|---|
-| 11 | Ресемплер был cubic Hermite с окном в один отсчёт | THD+N −55 dB: алиасинг на каждом отсчёте. Заменён на polyphase с окном Кайзера (32 отсчёта), стало −123 dB |
-| 12 | Аллокация в реальном времени | `clear()`/`push_back()` внутри аудиоколбэка. Векторы теперь выделяются один раз в `createBuffers()` |
-
-### Замеры после починки
-
-Частота колбэков (должна быть ровно 48 000 Гц):
-
-| Буфер | Колбэков за 5 с | Частота |
-|---|---|---|
-| 32 | 7502 | 48000 Гц |
-| 64 | 3752 | 48011 Гц |
-| 128 | 1879 | 48013 Гц |
-| 256 | 939 | 48046 Гц |
-| 512 | 470 | 48051 Гц |
-
-Разрывы (пауза больше двух периодов): 0% на буферах 64, 128, 256, 512;
-0.05% на 32.
-
-Проверка ABI и времени (`asio_probe`): `timeInfo` вызывается, поля корректны,
-`badSpeed=0 badFlags=0 nonMonotonic=0 badStep=0`, позиция точна в пределах 0.7%.
-
-Проверка выхода (тон 1 кГц через WASAPI loopback): гармоники −107 dBFS,
-остаток после вычитания тона −62 dBFS, что совпадает с фоном самого endpoint
-(−62.7 dBFS без драйвера). Драйвер не добавляет шума.
-
-Проверка входа (сырой захват против ASIO-буферов при 44100): разница уровня
-−0.1 dB, HF/total 0.11 в обоих случаях. Тракт захвата соответствует источнику.
+**Crackles or clicks.**
+Increase the buffer size in the program's settings (e.g. from 128 to 256 or 512).
+A smaller buffer demands a more stable scheduler.
 
 ---
 
-## Пересборка из исходников
+## What was fixed
 
-Нужна только если правишь код. Готовая DLL уже в пакете.
+The first version stuttered. There turned out to be five causes, all in the
+driver code, each found by measurement:
+
+| # | Bug | What you hear |
+|---|---|---|
+| 1 | Ring smaller than what `GetBuffer` asks for at once | dropouts |
+| 2 | `sleep_until` with 15.6 ms granularity | ragged audio |
+| 3 | `serviceRender` consumed the whole buffer at once | clicks |
+| 4 | Callback thread without MMCSS | dropouts under load |
+| 5 | `-static_cast<LONGLONG>(ns/100)` produced `-1` | callbacks 19x more often than normal |
+
+The fifth was the nastiest: the timer got `due = -1` (fire immediately) instead of
+`-26632`, and the driver ran callbacks at 230,000 Hz instead of 48,000.
+
+### Second wave: the transport did not move
+
+Symptom: real-time audio works, but MIDI does not play and recording creates an
+empty file.
+
+| # | Bug | Why |
+|---|---|---|
+| 6 | `ASIOTime` not declared per SDK | `samplePosition` was `long long` instead of `ASIOSamples {hi, lo}`. The host read the halves in the wrong order and got garbage instead of the transport position |
+| 7 | `bufferSwitchTimeInfo` was never called | Cubase takes the transport only from there. Only direct monitoring via `bufferSwitch` worked |
+| 8 | `setSampleRate` returned `ASE_InvalidMode` while the driver was running | A 44100 project rate was not applied; the engine stayed at 48000 |
+| 9 | The input ring was too small for recording | The endpoint delivers in packets of 480 frames; ASIO drains 128. The ring overflowed on every packet |
+| 10 | The output resampler was written but never called | 44100 frames/s went into the ring; the endpoint ate 48000. The ring drained in ~0.7 s |
+
+### Third wave: noise
+
+| # | Bug | Why |
+|---|---|---|
+| 11 | The resampler was cubic Hermite with a one-sample window | THD+N −55 dB: aliasing on every sample. Replaced with a polyphase filter with a Kaiser window (32 taps); now −123 dB |
+| 12 | Allocation in the real-time path | `clear()`/`push_back()` inside the audio callback. Vectors are now allocated once in `createBuffers()` |
+
+### Measurements after the fixes
+
+Callback rate (must be exactly 48,000 Hz):
+
+| Buffer | Callbacks per 5 s | Rate |
+|---|---|---|
+| 32 | 7502 | 48000 Hz |
+| 64 | 3752 | 48011 Hz |
+| 128 | 1879 | 48013 Hz |
+| 256 | 939 | 48046 Hz |
+| 512 | 470 | 48051 Hz |
+
+Gaps (a pause longer than two periods): 0% at buffers 64, 128, 256, 512;
+0.05% at 32.
+
+ABI and timing check (`asio_probe`): `timeInfo` is called, the fields are correct,
+`badSpeed=0 badFlags=0 nonMonotonic=0 badStep=0`, the position is accurate within 0.7%.
+
+Output check (1 kHz tone through WASAPI loopback): harmonics −107 dBFS,
+residual after subtracting the tone −62 dBFS, which matches the endpoint's own
+noise floor (−62.7 dBFS without the driver). The driver adds no noise.
+
+Input check (raw capture vs ASIO buffers at 44100): level difference −0.1 dB,
+HF/total 0.11 in both cases. The capture path matches the source.
+
+---
+
+## Rebuilding from sources
+
+Only needed if you edit the code. The ready-built DLL is already in the package.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Скрипт ищет компилятор в таком порядке: `cl.exe` (MSVC), `g++.exe` (MinGW),
-`clang++.exe`, портативный MinGW в `tools\`, стандартные пути установки MinGW.
+The script looks for a compiler in this order: `cl.exe` (MSVC), `g++.exe` (MinGW),
+`clang++.exe`, portable MinGW in `tools\`, standard MinGW install paths.
 
-Если компилятора нет - он подскажет, откуда взять, и не станет ничего ломать.
+If no compiler is found, it tells you where to get one and does not break anything.
 
-### Отладочная сборка
+### Debug build
 
-Добавь `-DASIO_DEBUG_LOG` при компиляции, и драйвер начнёт писать трассировку
-в `%TEMP%\new_asio_debug.log`: все входы в методы ASIO, ответ хоста про
-time info, счётчики underrun/overrun. В обычной сборке весь этот код
-компилируется в пустые макросы и файлового ввода-вывода не делает.
+Compile with `-DASIO_DEBUG_LOG` and the driver starts writing a trace to
+`%TEMP%\new_asio_debug.log`: every entry into ASIO methods, the host's answer
+about time info, underrun/overrun counters. In a normal build all this code
+compiles into empty macros and does no file I/O.
 
 ---
 
-## Архитектура
+## Architecture
 
 ```
-ASIO-хост (Cubase, TONE3000, гитарный процессор)
-        │  bufferSwitchTimeInfo, float32, 2 канала
+ASIO host (Cubase, TONE3000, guitar processor)
+        │  bufferSwitchTimeInfo, float32, 2 channels
         ▼
    AsioDriver          high-res waitable timer + MMCSS "Pro Audio"
         │
-   RingBuffer ×2       lock-free SPSC, отдельные размеры для входа и выхода
+   RingBuffer ×2       lock-free SPSC, separate sizes for input and output
         │
-   Resampler           polyphase, окно Кайзера, пропускается если частоты совпали
+   Resampler           polyphase, Kaiser window, skipped if rates match
         │
    WasapiEngine        SHARED mode, IAudioClient3, MMCSS
         │
-   render endpoint (обязателен) + capture endpoint (опционален)
+   render endpoint (required) + capture endpoint (optional)
 ```
 
-Ключевые решения:
+Key decisions:
 
-- `AUDCLNT_SHAREMODE_SHARED` - именно это не даёт захватить устройство
-  монопольно, и поэтому браузер продолжает играть.
-- `IAudioClient3::InitializeSharedAudioStream` с фундаментальным периодом -
-  единственный способ получить короткий период, оставаясь в shared mode.
-- MMCSS `Pro Audio` + `AVRT_PRIORITY_CRITICAL` на обоих потоках.
-- `CreateWaitableTimerExW` с `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` - чтобы
-  просыпаться без округления до системного тика.
-- Ни один путь в реальном времени не аллоцирует память и не берёт мьютекс.
+- `AUDCLNT_SHAREMODE_SHARED` - this is precisely what prevents taking the device
+  exclusively, and therefore why the browser keeps playing.
+- `IAudioClient3::InitializeSharedAudioStream` with a fundamental period -
+  the only way to get a short period while staying in shared mode.
+- MMCSS `Pro Audio` + `AVRT_PRIORITY_CRITICAL` on both threads.
+- `CreateWaitableTimerExW` with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` - to wake
+  up without rounding to the system tick.
+- No real-time path allocates memory or takes a mutex.
 
 ---
 
-## Ограничения
+## Limitations
 
-- Только 64-битная сборка.
-- Устройства берутся по умолчанию из настроек Windows, если не выбраны в панели.
-- Два канала на вход и два на выход.
-- Loopback пишет только то, что играет в выбранное устройство вывода. Звук,
-  уходящий в другое устройство, не захватывается.
-- Loopback не использует короткий период `IAudioClient3`: этот путь доступен
-  только обычному захвату. Вход отстаёт примерно на один период движка Windows.
-- Loopback не компенсирует громкость устройства: уровень записи зависит от
-  того, что отдаёт endpoint (на Realtek около 1.94x).
+- 64-bit builds only.
+- Devices are taken from Windows defaults unless picked in the panel.
+- Two channels in, two channels out.
+- Loopback records only what plays to the selected render device. Sound going to
+  another device is not captured.
+- Loopback does not use the `IAudioClient3` short period: that path is only
+  available to ordinary capture. The input lags by about one Windows engine period.
+- Loopback does not compensate device volume: the recorded level depends on what
+  the endpoint returns (about 1.94x on Realtek).
+
+---
+
+## Русский
+
+Краткая версия на русском: [README.ru.md](README.ru.md)
