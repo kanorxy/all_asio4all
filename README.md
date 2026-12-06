@@ -1,6 +1,6 @@
 # new_ASIO
 
-[Support on Boosty](https://boosty.to/nossares) · [GitHub repo](https://github.com/Ruslan07081991/all_asio4all)
+[Support on Boosty](https://boosty.to/nossares) · [GitHub repo](https://github.com/kanorxy/all_asio4all)
 
 ASIO-драйвер для встроенной звуковой карты Windows, который **не захватывает
 устройство монопольно**. Пока гитарный процессор работает через ASIO, браузер,
