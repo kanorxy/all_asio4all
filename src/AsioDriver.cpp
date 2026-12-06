@@ -118,6 +118,13 @@ ASIOError AsioDriver::start() {
 
     samplePosition_.store(0);
 
+    // Periods / stream latency are known only after the engine opened. Tell the
+    // host to re-query getLatencies() so recording compensation is not stuck
+    // on the pre-start "bufferSize only" answer.
+    if (callbacks_.asioMessage) {
+        callbacks_.asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
+    }
+
     // Prime the pacing clock before the thread starts, so the first deadline is
     // not already in the past by the time the thread is scheduled.
     startTime_ = std::chrono::steady_clock::now();
@@ -145,11 +152,23 @@ ASIOError AsioDriver::getChannels(long* numInputChannels, long* numOutputChannel
 }
 
 ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
+    // Compensate: ASIO block + max(engine period, WASAPI stream latency) +
+    // ring pre-roll. Period and GetStreamLatency overlap on many devices, so
+    // take the larger rather than sum them. Before start() extras are zero;
+    // kAsioLatenciesChanged after start() asks the host to refresh.
     const auto& st = engine_.status();
-    const long capPeriod = static_cast<long>(st.capturePeriodFrames);
-    const long renPeriod = static_cast<long>(st.renderPeriodFrames);
-    *inputLatency = bufferSize_ + capPeriod;
-    *outputLatency = bufferSize_ + renPeriod;
+    const long capEngine = static_cast<long>(
+        st.capturePeriodFrames > st.captureStreamLatencyFrames
+            ? st.capturePeriodFrames : st.captureStreamLatencyFrames);
+    const long renEngine = static_cast<long>(
+        st.renderPeriodFrames > st.renderStreamLatencyFrames
+            ? st.renderPeriodFrames : st.renderStreamLatencyFrames);
+    long inExtra = capEngine + static_cast<long>(st.capturePrerollFrames);
+    long outExtra = renEngine + static_cast<long>(st.renderPrerollFrames);
+    // Loopback still sits one extra period behind a plain mic on typical stacks.
+    if (st.captureIsLoopback && capEngine > 0) inExtra += capEngine;
+    *inputLatency = bufferSize_ + inExtra;
+    *outputLatency = bufferSize_ + outExtra;
     return ASE_OK;
 }
 
@@ -379,6 +398,9 @@ void AsioDriver::bufferThread() {
             cfg.captureLoopback = settings.captureLoopback;
             cfg.loopbackDeviceId = settings.loopbackDeviceId;
             engine_.start(cfg);
+            if (callbacks_.asioMessage) {
+                callbacks_.asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
+            }
         }
 
         // No allocation on this thread. inPtrs_/outPtrs_ are sized once in
