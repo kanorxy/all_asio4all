@@ -18,8 +18,10 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <shellapi.h>
 #include <cwchar>
+#include <cstdarg>
 #include <string>
 #include <vector>
+#include <dwmapi.h>
 
 namespace new_asio {
 namespace {
@@ -600,7 +602,9 @@ HWND makeControl(PanelState* s, const wchar_t* cls, const wchar_t* text, DWORD s
     if (c && s->font) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(s->font), TRUE);
     // Theme each control as it is created: the dark palette has to be on the
     // control itself, not only on the parent window.
-    if (c) ui::applyMode(c, s->pal.dark);
+    if (c) ui::applyMode(c, s->pal.dark, cls[0] == L'C');
+    // Forward-declared below: defined after makeFont/createTitleFont.
+    void styleCombo(HWND c, bool dark, HFONT font, int id);
     // Info labels must paint on the panel surface, not on COLOR_WINDOW:
     // the panel does not answer WM_CTLCOLORSTATIC, so a themed STATIC would
     // fill its own white rectangle. Make them transparent owner-draws and
@@ -616,9 +620,15 @@ HWND makeControl(PanelState* s, const wchar_t* cls, const wchar_t* text, DWORD s
         if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0, reinterpret_cast<LPARAM>(&ci)) &&
             ci.hwndList)
             ui::applyMode(ci.hwndList, s->pal.dark);
+        // comctl32's combo part has no dark subtheme; draw it ourselves.
+        styleCombo(c, s->pal.dark, s->font, (int)(INT_PTR)GetWindowLongW(c, GWL_ID));
     }
     return c;
 }
+
+// Forward declaration: styleCombo is defined below (after makeFont and
+// createTitleFont) because it captures the original combobox proc once.
+void styleCombo(HWND c, bool dark, HFONT font);
 
 // Segoe UI, the Windows 11 typeface: 9 pt body, 10 pt semibold headers,
 // scaled with the display DPI when the process is DPI-aware.
@@ -642,6 +652,243 @@ HFONT createTitleFont() {
     HFONT f = makeFont(10, FW_SEMIBOLD, L"Segoe UI Semibold");
     if (!f) f = makeFont(10, FW_SEMIBOLD, L"Segoe UI");
     return f;
+}
+
+// ---- Dark combo box: comctl32's combo part ignores dark subthemes, so
+// draw it ourselves. Standard behaviour is kept: same combo messages, same
+// selection logic; only the painting is custom.
+
+struct ComboStyle {
+    COLORREF bg, text, border, listBg, listHover, listText;
+};
+
+ComboStyle comboStyle(bool dark) {
+    if (dark) return {RGB(0x2D, 0x2D, 0x2D), RGB(0xEA, 0xEA, 0xEA),
+                      RGB(0x4A, 0x4A, 0x4A), RGB(0x2D, 0x2D, 0x2D),
+                      RGB(0x38, 0x38, 0x38), RGB(0xEA, 0xEA, 0xEA)};
+    return {RGB(0xFF, 0xFF, 0xFF), RGB(0x1A, 0x1A, 0x1A),
+            RGB(0xC8, 0xC8, 0xC8), RGB(0xFF, 0xFF, 0xFF),
+            RGB(0xF0, 0xF0, 0xF0), RGB(0x1A, 0x1A, 0x1A)};
+}
+
+ComboStyle styleFor(bool dark) { return comboStyle(dark); }
+
+WNDPROC g_origComboProc = nullptr;
+WNDPROC g_origListProc = nullptr;
+HFONT   g_comboFont = nullptr;
+
+// Per-combo dark flag, keyed by the combo's window text handle id. The
+// combobox system class owns GWLP_USERDATA and CB_* messages are toolbar
+// territory, so a plain side table is the only safe store.
+struct ComboFlag { HWND hwnd; int id; bool dark; };
+ComboFlag g_comboFlags[16] = {};
+int g_comboFlagCount = 0;
+
+bool comboIsDark(HWND c, int* idOut) {
+    for (int i = 0; i < g_comboFlagCount; ++i)
+        if (g_comboFlags[i].hwnd == c) {
+            if (idOut) *idOut = g_comboFlags[i].id;
+            return g_comboFlags[i].dark;
+        }
+    return false;
+}
+
+// Diagnostic: proves the subclass actually landed. Written next to the exe.
+void comboLog(const wchar_t* fmt, ...) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wchar_t* slash = wcsrchr(path, '\\');
+    if (slash) *slash = 0;
+    wchar_t full[MAX_PATH];
+    wsprintfW(full, L"%s\\combo_debug.log", path);
+    HANDLE f = CreateFileW(full, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    wchar_t buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfW(buf, fmt, ap);
+    va_end(ap);
+    wcscat_s(buf, 511, L"\r\n");
+    DWORD written = 0;
+    WriteFile(f, buf, (DWORD)(wcslen(buf) * 2), &written, nullptr);
+    CloseHandle(f);
+}
+
+LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Paint ourselves; the system proc would draw the light v5-style field.
+    if (msg != WM_PAINT)
+        return CallWindowProcW(g_origComboProc, hwnd, msg, wParam, lParam);
+
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int id = 0;
+    const bool dark = comboIsDark(hwnd, &id);
+    const ComboStyle st = styleFor(dark);
+
+    HBRUSH bg = CreateSolidBrush(st.bg);
+    FillRect(dc, &rc, bg);
+    DeleteObject(bg);
+
+    // 1 px border on all sides.
+    HPEN pen = CreatePen(PS_SOLID, 1, st.border);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    MoveToEx(dc, 0, 0, nullptr);
+    LineTo(dc, rc.right, 0);
+    LineTo(dc, rc.right, rc.bottom - 1);
+    LineTo(dc, 0, rc.bottom - 1);
+    LineTo(dc, 0, 0);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+
+    // Selected text, in the combo's own font.
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
+    const int sel = (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+    if (sel != CB_ERR) {
+        wchar_t text[512];
+        const int len = (int)SendMessageW(hwnd, CB_GETLBTEXT, (WPARAM)sel,
+                                          (LPARAM)text);
+        if (len > 0) {
+            RECT tr = rc;
+            tr.left += 10;
+            tr.right -= 30;
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, st.text);
+            DrawTextW(dc, text, len, &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+    if (oldFont) SelectObject(dc, oldFont);
+
+    // Chevron (two strokes), Win11 style, right-aligned.
+    const int cx = rc.right - 18, cy = (rc.top + rc.bottom) / 2;
+    HPEN chev = CreatePen(PS_SOLID, 2, st.text);
+    HGDIOBJ oldP2 = SelectObject(dc, chev);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    MoveToEx(dc, cx - 4, cy - 2, nullptr);
+    LineTo(dc, cx, cy + 2);
+    LineTo(dc, cx + 4, cy - 2);
+    SelectObject(dc, oldP2);
+    DeleteObject(chev);
+
+    EndPaint(hwnd, &ps);
+    return 0;
+}
+
+// ---- Dark drop-down list: the combo's list is a LISTBOX child window that
+// comctl32 paints light. We owner-draw it: every row arrives as WM_DRAWITEM
+// (after WM_MEASUREITEM fixes the height) and we paint a dark row.
+
+LRESULT CALLBACK listProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_MEASUREITEM) {
+        auto* mi = reinterpret_cast<LPMEASUREITEMSTRUCT>(lParam);
+        if (mi && mi->CtlType == ODT_LISTBOX) {
+            mi->itemHeight = 26;
+            return TRUE;
+        }
+    }
+    if (msg == WM_DRAWITEM) {
+        auto* di = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        if (di && di->CtlType == ODT_LISTBOX) {
+            const bool dark = true;
+            const ComboStyle st = styleFor(dark);
+            const bool selected =
+                (di->itemState & ODS_SELECTED) != 0;
+            const bool focused =
+                (di->itemState & ODS_FOCUS) != 0;
+
+            RECT rc = di->rcItem;
+            // Row background: hover/accent when selected, panel otherwise.
+            HBRUSH bg = CreateSolidBrush(
+                selected ? RGB(0x2A, 0x5D, 0x8F) : st.listBg);
+            FillRect(di->hDC, &rc, bg);
+            DeleteObject(bg);
+
+            // Item text.
+            wchar_t text[512];
+            const int n = (int)SendMessageW(hwnd, LB_GETTEXT,
+                                            (WPARAM)di->itemID,
+                                            (LPARAM)text);
+            if (n > 0) {
+                RECT tr = rc;
+                tr.left += 10;
+                tr.right -= 8;
+                SetBkMode(di->hDC, TRANSPARENT);
+                SetTextColor(di->hDC, selected ? RGB(0xFF, 0xFF, 0xFF)
+                                               : st.listText);
+                HGDIOBJ oldF = SelectObject(di->hDC, g_comboFont);
+                DrawTextW(di->hDC, text, n, &tr,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                          DT_END_ELLIPSIS);
+                if (oldF) SelectObject(di->hDC, oldF);
+            }
+            // Thin focus ring on the selected row, Win11 style.
+            if (selected && focused) {
+                RECT fr = rc;
+                InflateRect(&fr, -2, -2);
+                DrawFocusRect(di->hDC, &fr);
+            }
+            return TRUE;
+        }
+    }
+    if (msg == WM_DELETEITEM) {
+        // Nothing to free; strings are owned by the combo.
+        return TRUE;
+    }
+    return CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
+}
+
+void styleCombo(HWND c, bool dark, HFONT font, int id) {
+    (void)font;
+    // Capture the shared COMBOBOX class proc from the real combo itself,
+    if (!g_origComboProc) {
+        g_origComboProc = reinterpret_cast<WNDPROC>(
+            GetClassLongPtrW(c, GCLP_WNDPROC));
+        comboLog(L"orig proc = %p (from combo %p)", (void*)g_origComboProc,
+                 (void*)c);
+    }
+    if (!g_origComboProc) {
+        comboLog(L"FAILED to capture combo class proc for id=%d", id);
+        return;
+    }
+    if (g_comboFlagCount < 16) {
+        g_comboFlags[g_comboFlagCount++] = {c, id, dark};
+    }
+    const LONG_PTR before = GetWindowLongPtrW(c, GWLP_WNDPROC);
+    SetWindowLongPtrW(c, GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(comboProc));
+    const LONG_PTR after = GetWindowLongPtrW(c, GWLP_WNDPROC);
+    comboLog(L"combo id=%d dark=%d hwnd=%p proc %p -> %p", id, (int)dark,
+             (void*)c, (void*)before, (void*)after);
+    InvalidateRect(c, nullptr, TRUE);
+
+    // The drop-down list is a separate LISTBOX inside the combo. comctl32
+    // themes it light no matter what; switch it to owner-draw and paint the
+    // rows dark ourselves. Owner-draw must be set before any items exist.
+    if (dark) {
+        COMBOBOXINFO ci = {};
+        ci.cbSize = sizeof(ci);
+        if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
+                         reinterpret_cast<LPARAM>(&ci)) && ci.hwndList) {
+            if (!g_origListProc)
+                g_origListProc = reinterpret_cast<WNDPROC>(
+                    GetClassLongPtrW(ci.hwndList, GCLP_WNDPROC));
+            LONG_PTR lst = GetWindowLongPtrW(ci.hwndList, GWL_STYLE);
+            lst |= LBS_OWNERDRAWFIXED | LBS_HASSTRINGS;
+            SetWindowLongPtrW(ci.hwndList, GWL_STYLE, lst);
+            SetWindowLongPtrW(ci.hwndList, GWLP_WNDPROC,
+                              reinterpret_cast<LONG_PTR>(listProc));
+            g_comboFont = font;   // used by listProc for row text
+            comboLog(L"list hwnd=%p origProc=%p style=%lx",
+                     (void*)ci.hwndList, (void*)g_origListProc,
+                     (unsigned long)(GetWindowLongW(ci.hwndList, GWL_STYLE)));
+        }
+    }
 }
 
 } // namespace

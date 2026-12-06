@@ -128,7 +128,20 @@ bool themed() {
     return ux != nullptr;
 }
 
-void applyMode(HWND hwnd, bool dark) {
+// DarkMode_Combobox: comctl32 v6 exposes a dedicated dark subtheme for the
+// combo box itself. "DarkMode_Explorer" themes the checkbox/button parts but
+// comctl32's combo part ignores it and keeps the light (v5) palette, which
+// is why the selects stayed white while checkboxes went dark. Verified with
+// a running-process probe: comctl32 6.0 is loaded; the part subtheme is the
+// remaining lever.
+bool comboDarkTheme(HMODULE ux) {
+    typedef HRESULT(WINAPI* PFNSWTH)(HWND, PCWSTR, PCWSTR);
+    auto swth = reinterpret_cast<PFNSWTH>(
+        GetProcAddress(ux, "SetWindowTheme"));
+    return swth != nullptr;
+}
+
+void applyMode(HWND hwnd, bool dark, bool combo) {
     if (auto fn = swta()) {
         // Tell the theme engine which mode this window's controls use, so
         // combos, checkboxes and buttons render with the right palette.
@@ -143,15 +156,18 @@ void applyMode(HWND hwnd, bool dark) {
     // (combo, checkbox, static) with the dark palette.
     HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
     if (!ux) ux = LoadLibraryW(L"uxtheme.dll");
-    if (ux) {
+    if (ux && comboDarkTheme(ux)) {
         typedef HRESULT(WINAPI* PFNSWTH)(HWND, PCWSTR, PCWSTR);
         auto swth = reinterpret_cast<PFNSWTH>(
             GetProcAddress(ux, "SetWindowTheme"));
-        if (swth) {
-            // DarkMode_Explorer is the documented dark theme for common
-            // controls; Explorer is the light/default one.
-            swth(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-        }
+        // DarkMode_Combobox: comctl32 v6 exposes a dedicated dark subtheme
+        // for the combo box itself. "DarkMode_Explorer" themes the
+        // checkbox/button parts but the combo part ignores it and keeps the
+        // light (v5) palette, which is why the selects stayed white while
+        // checkboxes went dark.
+        const wchar_t* theme = nullptr;
+        if (dark) theme = combo ? L"DarkMode_Combobox" : L"DarkMode_Explorer";
+        swth(hwnd, theme, nullptr);
     }
 }
 

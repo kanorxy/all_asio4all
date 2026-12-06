@@ -27,8 +27,9 @@ void applyModeToChildren(HWND hwnd);
 
 // Themes one window (top-level or child) light or dark. Standard controls
 // need this on themselves: the parent's mode is not inherited by children
-// created before the parent was themed.
-void applyMode(HWND hwnd, bool dark);
+// created before the parent was themed. Combo boxes get the dedicated
+// comctl32 dark subtheme; everything else gets DarkMode_Explorer.
+void applyMode(HWND hwnd, bool dark, bool combo = false);
 
 // True when visual styles are active.
 bool themed();
