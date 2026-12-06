@@ -11,6 +11,29 @@
 
 namespace new_asio {
 namespace ui {
+
+// Diagnostic log shared with ControlPanel.cpp (written next to the exe).
+void comboLogW2(const wchar_t* fmt, ...) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wchar_t* slash = wcsrchr(path, '\\');
+    if (slash) *slash = 0;
+    wchar_t full[MAX_PATH];
+    wsprintfW(full, L"%s\\combo_debug.log", path);
+    HANDLE f = CreateFileW(full, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    wchar_t buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfW(buf, fmt, ap);
+    va_end(ap);
+    wcscat_s(buf, 511, L"\r\n");
+    DWORD written = 0;
+    WriteFile(f, buf, (DWORD)(wcslen(buf) * 2), &written, nullptr);
+    CloseHandle(f);
+}
+
 namespace {
 
 // uxtheme private entry point (stable since Windows 7).
@@ -191,15 +214,17 @@ void apply(HWND hwnd) {
             GetProcAddress(dwm, "DwmSetWindowAttribute"));
         if (set) {
             // Dark title bar to match the system mode (attr 19 old builds,
-            // 20 on 20H1+). On Win11 the caption must be repainted after
-            // the attribute changes, otherwise the caption keeps the light
-            // title text and X until the window is redrawn.
+            // 20 on 20H1+). Log the result: if this fails the caption stays
+            // light and the failure is in DWM, not in our code.
             const DWORD darkMode = dark ? 1 : 0;
-            set(hwnd, 19, &darkMode, sizeof(darkMode));
-            const HRESULT hr20 = set(hwnd, 20, &darkMode, sizeof(darkMode));
+            const HRESULT h19 = set(hwnd, 19, &darkMode, sizeof(darkMode));
+            const HRESULT h20 = set(hwnd, 20, &darkMode, sizeof(darkMode));
             // 34 = DWMWA_WINDOW_CORNER_PREFERENCE: 2 = rounded (Win11).
             const DWORD round = 2;
-            set(hwnd, 34, &round, sizeof(round));
+            const HRESULT h34 = set(hwnd, 34, &round, sizeof(round));
+            comboLogW2(L"dwm: dark=%d attr19=0x%08X attr20=0x%08X attr34=0x%08X hwnd=%p",
+                       (int)dark, (unsigned)h19, (unsigned)h20,
+                       (unsigned)h34, (void*)hwnd);
             // Force a non-client redraw so the caption picks up the new mode.
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                          SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
@@ -207,6 +232,8 @@ void apply(HWND hwnd) {
             RedrawWindow(hwnd, nullptr, nullptr,
                          RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME);
         }
+    } else {
+        comboLogW2(L"dwm: dwmapi.dll NOT loaded");
     }
 
     if (auto fn = swta()) {
