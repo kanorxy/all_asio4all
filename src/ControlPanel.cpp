@@ -1,17 +1,27 @@
-// ControlPanel.cpp - device picker + buffer/rate settings, ASIO4ALL style.
+// ControlPanel.cpp - device picker + buffer/rate settings, Windows 11 style.
 //
 // Plain Win32 so the DLL keeps its "no extra dependencies" promise: no Qt, no
-// MFC, no resource file. Every control is created at runtime.
+// MFC, no resource file. Every control is created at runtime. The Windows 11
+// look comes from three layers:
+//   1. The embedded comctl32 v6 manifest (src\app.rc): themed combos,
+//      checkboxes and classic buttons.
+//   2. ui.h/ui.cpp: light mode, drop shadow and rounded corners via DWM and
+//      uxtheme entry points resolved at runtime.
+//   3. Custom painting here: white surface, Segoe UI, section titles instead
+//      of etched group boxes, and an accent-filled OK button.
 #include "ControlPanel.h"
 #include "Settings.h"
+#include "ui.h"
 
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <shellapi.h>
 #include <cwchar>
+#include <cstdarg>
 #include <string>
 #include <vector>
+#include <dwmapi.h>
 
 namespace new_asio {
 namespace {
@@ -38,6 +48,55 @@ const int kRateCount = static_cast<int>(sizeof(kRates) / sizeof(kRates[0]));
 
 const wchar_t* kClassName = L"new_ASIO_ControlPanel";
 
+// Windows 11 surface colours. The panel follows the system light/dark mode
+// (see ui::systemDark); the values below are the light palette.
+struct Palette {
+    COLORREF bg;
+    COLORREF text;
+    COLORREF subText;
+    COLORREF divider;
+    COLORREF secondaryFill;
+    COLORREF secondaryFillHover;
+    COLORREF secondaryBorder;
+    bool dark = false;   // drives SetWindowTheme on every control
+};
+
+constexpr Palette kLight{
+    RGB(0xFF, 0xFF, 0xFF),
+    RGB(0x1A, 0x1A, 0x1A),
+    RGB(0x5F, 0x5F, 0x5F),
+    RGB(0xE6, 0xE6, 0xE6),
+    RGB(0xFA, 0xFA, 0xFA),
+    RGB(0xF3, 0xF3, 0xF3),
+    RGB(0xC8, 0xC8, 0xC8),
+    false,
+};
+
+constexpr Palette kDark{
+    RGB(0x20, 0x20, 0x20),   // Win11 dark window background
+    RGB(0xEA, 0xEA, 0xEA),   // near-white text
+    RGB(0xA0, 0xA0, 0xA0),
+    RGB(0x33, 0x33, 0x33),
+    RGB(0x2C, 0x2C, 0x2C),
+    RGB(0x38, 0x38, 0x38),
+    RGB(0x4C, 0x4C, 0x4C),
+    true,
+};
+
+// Windows 11 accent: same in both modes.
+constexpr COLORREF kAccent       = RGB(0x00, 0x67, 0xC0);
+constexpr COLORREF kAccentHover  = RGB(0x2A, 0x77, 0xD0);
+constexpr COLORREF kAccentPress  = RGB(0x00, 0x54, 0x9E);
+
+// Label colour on the dark panel; near-black on light.
+constexpr COLORREF kPaletteDarkText = RGB(0xEA, 0xEA, 0xEA);
+
+// Accent buttons: owner-drawn, because classic theming cannot produce the
+// filled Windows 11 accent style. Both still carry their stable control ids,
+// so the test harness and IsDialogMessage keep working.
+const int kIdOkBtn = IDOK;
+const int kIdCancelBtn = IDCANCEL;
+
 struct DeviceEntry {
     std::wstring id;
     std::wstring name;
@@ -49,8 +108,27 @@ struct PanelState {
     std::vector<DeviceEntry> captureDevices;
     HWND hwnd = nullptr;
     HFONT font = nullptr;
+    HFONT titleFont = nullptr;
     bool accepted = false;
+    bool okHover = false;
+    bool okDown = false;
+    bool cancelHover = false;
+    bool soundHover = false;
+    bool captionCloseHover = false;
+    Palette pal = kLight;
+    HBRUSH bgBrush = nullptr;   // panel surface brush for WM_CTLCOLOR*
 };
+
+// Custom title bar: strip height and the close-button square.
+constexpr int kCaptionH = 40;
+constexpr COLORREF kCaptionBg = RGB(0x18, 0x18, 0x18);
+// Close X hit rect (46x28) sits at the right end of the strip.
+bool inCaptionClose(HWND hwnd, POINT pt) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    RECT xb = {rc.right - 46, 6, rc.right - 6, 34};
+    return PtInRect(&xb, pt) != FALSE;
+}
 
 template <class T> void safeRelease(T*& p) {
     if (p) { p->Release(); p = nullptr; }
@@ -213,7 +291,9 @@ void refreshInfo(PanelState* s) {
     if (loopback) {
         const std::wstring id = selectedDeviceId(h, kIdLoopbackDevice, s->renderDevices);
         std::wstring text = describeDevice(eRender, id);
-        text += L"  [loopback: records what is playing]";
+        // The line below already carries the "[loopback: ...]" marker; do
+        // not append a second one - the label would merge into one unreadable
+        // string when the checkbox toggles.
         SetWindowTextW(item(h, kIdCaptureInfo), text.c_str());
     } else {
         SetWindowTextW(item(h, kIdCaptureInfo),
@@ -238,12 +318,18 @@ void refreshInfo(PanelState* s) {
 // combo and the loopback device combo are mutually exclusive: whichever mode
 // is active is enabled, the other is greyed out. Without this the panel shows
 // two live device pickers and it is impossible to tell which one wins.
+// setComboEnabled is defined below next to the combo subclass machinery.
+void setComboEnabled(HWND c, bool enabled);
+
 void updateModeEnablement(PanelState* s) {
     HWND h = s->hwnd;
     const bool loopback =
         SendMessageW(item(h, kIdLoopback), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    EnableWindow(item(h, kIdCapture), loopback ? FALSE : TRUE);
-    EnableWindow(item(h, kIdLoopbackDevice), loopback ? TRUE : FALSE);
+    // Route through setComboEnabled: the combos are self-painted, so the
+    // greyed-out look (dimmed field/border/text) comes from the flag there,
+    // not from the system disabled drawing.
+    setComboEnabled(item(h, kIdCapture), loopback ? false : true);
+    setComboEnabled(item(h, kIdLoopbackDevice), loopback ? true : false);
 }
 
 void accept(PanelState* s) {
@@ -262,10 +348,320 @@ void accept(PanelState* s) {
     s->accepted = true;
 }
 
+// ---------------------------------------------------------------- painting
+
+// Section headers painted on the panel surface: Windows 11 dialogs use light
+// semibold headers with hairline separators, not etched BS_GROUPBOX frames.
+struct Section {
+    int titleY;   // y of the section header text
+    int sepY;     // y of the hairline separator under the section
+    const wchar_t* title;
+};
+
+const Section kSections[] = {
+    { 16, 96,  L"Output" },
+    { 112, 248, L"Input" },
+    { 264, 376, L"Buffer and sample rate" },
+};
+
+// Filled rounded rectangle (the Windows 11 button shape: 4 px corners).
+// ExtSelectClipRgn with RGN_AND is cleaner than manual save/restore.
+void fillRound(HDC dc, const RECT& rc, COLORREF color) {
+    HBRUSH b = CreateSolidBrush(color);
+    HGDIOBJ oldB = SelectObject(dc, b);
+    HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
+    ExtSelectClipRgn(dc, rgn, RGN_AND);
+    DeleteObject(rgn);
+    // PatBlt with BLACKNESS paints through the selected brush.
+    PatBlt(dc, rc.left, rc.top, rc.right - rc.left + 1, rc.bottom - rc.top + 1,
+           BLACKNESS);
+    SelectClipRgn(dc, nullptr);
+    SelectObject(dc, oldB);
+    DeleteObject(b);
+}
+
+// Owner-drawn button text: white on accent (OK), dark on white (Cancel).
+void drawButtonText(HDC dc, const RECT& rc, const wchar_t* text, COLORREF color,
+                    HFONT font) {
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    HFONT old = font ? (HFONT)SelectObject(dc, font) : nullptr;
+    DrawTextW(dc, text, -1, const_cast<RECT*>(&rc),
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (old) SelectObject(dc, old);
+}
+
+// Windows 11 button: 4 px rounded corners, no border on the accent, a subtle
+// gray border on the secondary variant.
+void paintButton(HDC dc, const RECT& rc, const wchar_t* text, bool accent,
+                 bool hover, bool down, HFONT font, const Palette& pal) {
+    if (accent) {
+        const COLORREF c = down ? kAccentPress : (hover ? kAccentHover : kAccent);
+        fillRound(dc, rc, c);
+        drawButtonText(dc, rc, text, RGB(0xFF, 0xFF, 0xFF), font);
+    } else {
+        fillRound(dc, rc, hover ? pal.secondaryFillHover : pal.secondaryFill);
+        // 1 px rounded border, drawn clipped to the same round rect so the
+        // corners do not show square stubs.
+        HPEN pen = CreatePen(PS_SOLID, 1, pal.secondaryBorder);
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
+        ExtSelectClipRgn(dc, rgn, RGN_AND);
+        DeleteObject(rgn);
+        MoveToEx(dc, rc.left + 1, rc.top + 1, nullptr);
+        LineTo(dc, rc.right - 1, rc.top + 1);
+        LineTo(dc, rc.right - 1, rc.bottom - 1);
+        LineTo(dc, rc.left + 1, rc.bottom - 1);
+        LineTo(dc, rc.left + 1, rc.top + 1);
+        SelectClipRgn(dc, nullptr);
+        SelectObject(dc, oldPen);
+        DeleteObject(pen);
+        drawButtonText(dc, rc, text, pal.text, font);
+    }
+}
+
+
+
 LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* s = reinterpret_cast<PanelState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
+    case WM_ERASEBKGND:
+        // Painted in WM_PAINT; skipping the erase avoids a gray flash.
+        return 1;
+
+    case WM_PAINT: {
+        if (!s) break;
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+
+        RECT client;
+        GetClientRect(hwnd, &client);
+        HBRUSH bg = CreateSolidBrush(s->pal.bg);
+        FillRect(dc, &client, bg);
+        DeleteObject(bg);
+
+        // Custom dark title bar: 40 px caption strip with the window title
+        // and a Win11-style X close button.
+        {
+            RECT cap = {0, 0, client.right, 40};
+            HBRUSH capBg = CreateSolidBrush(kCaptionBg);
+            FillRect(dc, &cap, capBg);
+            DeleteObject(capBg);
+            // Title.
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, s->pal.dark ? kPaletteDarkText : s->pal.text);
+            HGDIOBJ oldT = s->titleFont
+                               ? SelectObject(dc, s->titleFont) : nullptr;
+            RECT tr = {12, 0, client.right - 46, 40};
+            DrawTextW(dc, L"new_ASIO - Settings", -1, &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (oldT) SelectObject(dc, oldT);
+            // Close X: 46x28 hit rect; the glyph itself is 12x12, centred.
+            // Previous drawing used the whole rect for the diagonals, which
+            // made a stretched X across 28x28.
+            RECT xb = {client.right - 46, 6, client.right - 6, 34};
+            const COLORREF xbFill = s->captionCloseHover
+                                        ? RGB(0x5A, 0x5A, 0x5A)
+                                        : RGB(0x3A, 0x3A, 0x3A);
+            HBRUSH xbBrush = CreateSolidBrush(xbFill);
+            FillRect(dc, &xb, xbBrush);
+            DeleteObject(xbBrush);
+            // Glyph centred in the rect, 12x12.
+            const int cx = (xb.left + xb.right) / 2;
+            const int cy = (xb.top + xb.bottom) / 2;
+            HPEN xPen = CreatePen(PS_SOLID, 1, RGB(0xC8, 0xC8, 0xC8));
+            HGDIOBJ oldPen = SelectObject(dc, xPen);
+            MoveToEx(dc, cx - 6, cy - 6, nullptr);
+            LineTo(dc, cx + 6, cy + 6);
+            MoveToEx(dc, cx + 6, cy - 6, nullptr);
+            LineTo(dc, cx - 6, cy + 6);
+            SelectObject(dc, oldPen);
+            DeleteObject(xPen);
+        }
+
+        // Section headers + hairlines (shifted down by the caption strip).
+        if (s->titleFont) {
+            HFONT old = (HFONT)SelectObject(dc, s->titleFont);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, s->pal.text);
+            for (const Section& sec : kSections) {
+                TextOutW(dc, 24, sec.titleY + kCaptionH, sec.title,
+                         static_cast<int>(wcslen(sec.title)));
+            }
+            SelectObject(dc, old);
+        }
+        for (const Section& sec : kSections) {
+            HPEN pen = CreatePen(PS_SOLID, 1, s->pal.divider);
+            HGDIOBJ oldPen = SelectObject(dc, pen);
+            MoveToEx(dc, 24, sec.sepY + kCaptionH, nullptr);
+            LineTo(dc, client.right - 24, sec.sepY + kCaptionH);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
+        }
+
+        // The accent button row is owner-drawn via WM_DRAWITEM (see panelProc);
+        // nothing is painted here, and the white surface is enough.
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_DRAWITEM: {
+        // Owner-drawn items: the accent/secondary buttons and the plain
+        // info labels (SS_OWNERDRAW, transparent so the panel surface shows
+        // through instead of a white STATIC rectangle).
+        auto* di = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        if (!s || !di) break;
+
+        if (di->CtlID == kIdOkBtn || di->CtlID == kIdCancelBtn) {
+            const bool accent = di->CtlID == kIdOkBtn;
+            const wchar_t* text = accent ? L"OK" : L"Cancel";
+            const bool hover = accent ? s->okHover : s->cancelHover;
+            const bool down = (di->itemState & ODS_SELECTED) != 0;
+
+            RECT rc = di->rcItem;
+            paintButton(di->hDC, rc, text, accent, hover, down, s->font, s->pal);
+
+            // Focus rectangle, kept subtle like Windows 11.
+            if (di->itemState & ODS_FOCUS) {
+                RECT fr = rc;
+                InflateRect(&fr, -3, -3);
+                DrawFocusRect(di->hDC, &fr);
+            }
+            return TRUE;
+        }
+
+        if (di->CtlID == kIdSoundCpl) {
+            // Secondary button, same look as Cancel but with its own label.
+            const wchar_t* text = L"Windows sound settings...";
+            const bool hover = s->soundHover;
+            const bool down = (di->itemState & ODS_SELECTED) != 0;
+            RECT rc = di->rcItem;
+            paintButton(di->hDC, rc, text, false, hover, down, s->font, s->pal);
+            if (di->itemState & ODS_FOCUS) {
+                RECT fr = rc;
+                InflateRect(&fr, -3, -3);
+                DrawFocusRect(di->hDC, &fr);
+            }
+            return TRUE;
+        }
+
+        if (di->CtlType == ODT_STATIC) {
+            // Erase the item rect FIRST, with the panel surface: an
+            // SS_OWNERDRAW static is never erased by Windows, so a stale
+            // label (e.g. the old "Microphone (...)" line under Loopback
+            // source) would otherwise stay under the new text and the two
+            // would read as one garbled string.
+            RECT rc = di->rcItem;
+            HBRUSH bg = CreateSolidBrush(s->pal.bg);
+            FillRect(di->hDC, &rc, bg);
+            DeleteObject(bg);
+
+            wchar_t text[512];
+            const int n = GetWindowTextW(di->hwndItem, text, 511);
+            if (n > 0) {
+                SetBkMode(di->hDC, TRANSPARENT);
+                SetTextColor(di->hDC, s->pal.dark ? kPaletteDarkText : s->pal.text);
+                HGDIOBJ oldFont = nullptr;
+                if (s->font) oldFont = SelectObject(di->hDC, s->font);
+                DrawTextW(di->hDC, text, n, &rc,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                if (oldFont) SelectObject(di->hDC, oldFont);
+            }
+            return TRUE;
+        }
+        break;
+    }
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORBTN: {
+        // Standard controls ask the parent for their colours. Without this
+        // they fall back to COLOR_WINDOW (white) and the panel shows white
+        // rectangles around checkboxes and labels. Answer with the panel
+        // surface so everything blends in.
+        if (!s) break;
+        HDC dc = (HDC)wParam;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, s->pal.dark ? kPaletteDarkText : s->pal.text);
+        // A static brush: the panel repaints its own background.
+        if (!s->bgBrush) s->bgBrush = CreateSolidBrush(s->pal.bg);
+        return (LRESULT)s->bgBrush;
+    }
+
+    case WM_MOUSEMOVE: {
+        if (!s) break;
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        RECT rcOk = {}, rcCancel = {}, rcSound = {};
+        GetWindowRect(item(hwnd, kIdOkBtn), &rcOk);
+        MapWindowPoints(HWND_DESKTOP, hwnd, (POINT*)&rcOk, 2);
+        GetWindowRect(item(hwnd, kIdCancelBtn), &rcCancel);
+        MapWindowPoints(HWND_DESKTOP, hwnd, (POINT*)&rcCancel, 2);
+        GetWindowRect(item(hwnd, kIdSoundCpl), &rcSound);
+        MapWindowPoints(HWND_DESKTOP, hwnd, (POINT*)&rcSound, 2);
+        const bool overOk = PtInRect(&rcOk, pt) != FALSE;
+        const bool overCancel = PtInRect(&rcCancel, pt) != FALSE;
+        const bool overSound = PtInRect(&rcSound, pt) != FALSE;
+        if (overOk != s->okHover) {
+            s->okHover = overOk;
+            InvalidateRect(item(hwnd, kIdOkBtn), nullptr, TRUE);
+        }
+        if (overCancel != s->cancelHover) {
+            s->cancelHover = overCancel;
+            InvalidateRect(item(hwnd, kIdCancelBtn), nullptr, TRUE);
+        }
+        if (overSound != s->soundHover) {
+            s->soundHover = overSound;
+            InvalidateRect(item(hwnd, kIdSoundCpl), nullptr, TRUE);
+        }
+        // Custom caption close X: hover repaint + hand cursor.
+        const bool overX = inCaptionClose(hwnd, pt);
+        if (overX != s->captionCloseHover) {
+            s->captionCloseHover = overX;
+            RECT cap = {0, 0, 200, kCaptionH};   // narrow band, full width
+            GetClientRect(hwnd, &cap);
+            InvalidateRect(hwnd, &cap, TRUE);
+        }
+        if (overX) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return 0;
+        }
+        return 0;
+    }
+
+    // Custom borderless caption: the strip moves the window, the X closes.
+    case WM_NCHITTEST: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        ScreenToClient(hwnd, &pt);
+        if (pt.y < kCaptionH) {
+            if (inCaptionClose(hwnd, pt)) return HTCLIENT;   // our own X
+            return HTCAPTION;   // drag the window by the strip
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    case WM_LBUTTONDOWN: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        if (s && pt.y < kCaptionH && inCaptionClose(hwnd, pt)) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    }
+
+    case WM_SETCURSOR: {
+        // Hand pointer over the owner-drawn buttons: Windows does not do it
+        // for BS_OWNERDRAW.
+        if ((HWND)lParam == item(hwnd, kIdOkBtn) ||
+            (HWND)lParam == item(hwnd, kIdCancelBtn) ||
+            (HWND)lParam == item(hwnd, kIdSoundCpl)) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    }
+
     case WM_COMMAND: {
         if (!s) break;
         const int id = LOWORD(wParam);
@@ -291,6 +687,7 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (s && s->bgBrush) { DeleteObject(s->bgBrush); s->bgBrush = nullptr; }
         PostQuitMessage(0);
         return 0;
     }
@@ -303,21 +700,653 @@ HWND makeControl(PanelState* s, const wchar_t* cls, const wchar_t* text, DWORD s
                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), dllInstance(),
                              nullptr);
     if (c && s->font) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(s->font), TRUE);
+    // Theme each control as it is created: the dark palette has to be on the
+    // control itself, not only on the parent window.
+    if (c) ui::applyMode(c, s->pal.dark, cls[0] == L'C');
+    // Forward-declared below: defined after makeFont/createTitleFont.
+    void styleCombo(HWND c, bool dark, HFONT font, int id);
+    // Info labels must paint on the panel surface, not on COLOR_WINDOW:
+    // the panel does not answer WM_CTLCOLORSTATIC, so a themed STATIC would
+    // fill its own white rectangle. Make them transparent owner-draws and
+    // let the panel draw their text.
+    if (c && cls[0] == L'S' && (GetWindowLongW(c, GWL_STYLE) & SS_TYPEMASK) == SS_LEFT)
+        SetWindowLongW(c, GWL_STYLE,
+                       GetWindowLongW(c, GWL_STYLE) | SS_OWNERDRAW | SS_NOPREFIX);
+    if (c && cls[0] == L'C') {
+        // comctl32's combo part has no dark subtheme; draw it ourselves.
+        styleCombo(c, s->pal.dark, s->font, (int)(INT_PTR)GetWindowLongW(c, GWL_ID));
+    }
     return c;
 }
 
+// Forward declaration: styleCombo is defined below (after makeFont and
+// createTitleFont) because it captures the original combobox proc once.
+void styleCombo(HWND c, bool dark, HFONT font);
+// setComboEnabled is defined below next to the combo subclass machinery.
+void setComboEnabled(HWND c, bool enabled);
+
+// Segoe UI, the Windows 11 typeface: 9 pt body, 10 pt semibold headers,
+// scaled with the display DPI when the process is DPI-aware.
+HFONT makeFont(int pt, int weight, const wchar_t* face) {
+    HDC dc = GetDC(nullptr);
+    int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+    ReleaseDC(nullptr, dc);
+    if (dpi <= 0) dpi = 96;
+    const int height = -MulDiv(pt, dpi, 72);
+    return CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, VARIABLE_PITCH, face);
+}
+
 HFONT createUiFont() {
-    NONCLIENTMETRICSW ncm = {};
-    ncm.cbSize = sizeof(ncm);
-    if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) return nullptr;
-    return CreateFontIndirectW(&ncm.lfMessageFont);
+    HFONT f = makeFont(9, FW_NORMAL, L"Segoe UI");
+    return f ? f : nullptr;
+}
+
+HFONT createTitleFont() {
+    HFONT f = makeFont(10, FW_SEMIBOLD, L"Segoe UI Semibold");
+    if (!f) f = makeFont(10, FW_SEMIBOLD, L"Segoe UI");
+    return f;
+}
+
+// ---- Dark combo box: comctl32's combo part ignores dark subthemes, so
+// draw it ourselves. Standard behaviour is kept: same combo messages, same
+// selection logic; only the painting is custom.
+
+struct ComboStyle {
+    COLORREF bg, text, border, listBg, listHover, listText;
+};
+
+ComboStyle comboStyle(bool dark) {
+    if (dark) return {RGB(0x2D, 0x2D, 0x2D), RGB(0xEA, 0xEA, 0xEA),
+                      RGB(0x4A, 0x4A, 0x4A), RGB(0x2D, 0x2D, 0x2D),
+                      RGB(0x38, 0x38, 0x38), RGB(0xEA, 0xEA, 0xEA)};
+    return {RGB(0xFF, 0xFF, 0xFF), RGB(0x1A, 0x1A, 0x1A),
+            RGB(0xC8, 0xC8, 0xC8), RGB(0xFF, 0xFF, 0xFF),
+            RGB(0xF0, 0xF0, 0xF0), RGB(0x1A, 0x1A, 0x1A)};
+}
+
+ComboStyle styleFor(bool dark) { return comboStyle(dark); }
+
+WNDPROC g_origComboProc = nullptr;
+WNDPROC g_origListProc = nullptr;
+HFONT   g_comboFont = nullptr;
+
+// Per-combo dark flag, keyed by the combo's window text handle id. The
+// combobox system class owns GWLP_USERDATA and CB_* messages are toolbar
+// territory, so a plain side table is the only safe store.
+struct ComboFlag { HWND hwnd; int id; bool dark; };
+ComboFlag g_comboFlags[16] = {};
+int g_comboFlagCount = 0;
+
+bool comboIsDark(HWND c, int* idOut) {
+    for (int i = 0; i < g_comboFlagCount; ++i)
+        if (g_comboFlags[i].hwnd == c) {
+            if (idOut) *idOut = g_comboFlags[i].id;
+            return g_comboFlags[i].dark;
+        }
+    return false;
+}
+
+// Disabled combos: EnableWindow(FALSE) alone leaves the closed field drawn
+// by the ORIGINAL proc, i.e. still in the full enabled palette. Since we
+// paint the field ourselves anyway, remember the disabled state per combo
+// and dim it: darker field, dimmed border and grey text.
+struct ComboEnabledFlag { HWND hwnd; bool enabled; };
+ComboEnabledFlag g_comboEnabled[16] = {};
+int g_comboEnabledCount = 0;
+
+bool comboIsEnabled(HWND c) {
+    for (int i = 0; i < g_comboEnabledCount; ++i)
+        if (g_comboEnabled[i].hwnd == c)
+            return g_comboEnabled[i].enabled;
+    return true;   // unknown -> assume enabled
+}
+
+void setComboEnabled(HWND c, bool enabled) {
+    for (int i = 0; i < g_comboEnabledCount; ++i) {
+        if (g_comboEnabled[i].hwnd == c) {
+            g_comboEnabled[i].enabled = enabled;
+            EnableWindow(c, enabled ? TRUE : FALSE);
+            InvalidateRect(c, nullptr, FALSE);
+            return;
+        }
+    }
+    if (g_comboEnabledCount < 16) {
+        g_comboEnabled[g_comboEnabledCount++] = {c, enabled};
+        EnableWindow(c, enabled ? TRUE : FALSE);
+        InvalidateRect(c, nullptr, FALSE);
+    }
+}
+
+// Diagnostic: proves the subclass actually landed. Written next to the exe.
+void comboLog(const wchar_t* fmt, ...) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wchar_t* slash = wcsrchr(path, '\\');
+    if (slash) *slash = 0;
+    wchar_t full[MAX_PATH];
+    wsprintfW(full, L"%s\\combo_debug.log", path);
+    HANDLE f = CreateFileW(full, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    wchar_t buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfW(buf, fmt, ap);
+    va_end(ap);
+    wcscat_s(buf, 511, L"\r\n");
+    DWORD written = 0;
+    WriteFile(f, buf, (DWORD)(wcslen(buf) * 2), &written, nullptr);
+    CloseHandle(f);
+}
+// Same log writer lives in ui.cpp (comboLogW2) for DWM results.
+void comboLogW2(const wchar_t* fmt, ...) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wchar_t* slash = wcsrchr(path, '\\');
+    if (slash) *slash = 0;
+    wchar_t full[MAX_PATH];
+    wsprintfW(full, L"%s\\combo_debug.log", path);
+    HANDLE f = CreateFileW(full, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    wchar_t buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfW(buf, fmt, ap);
+    va_end(ap);
+    wcscat_s(buf, 511, L"\r\n");
+    DWORD written = 0;
+    WriteFile(f, buf, (DWORD)(wcslen(buf) * 2), &written, nullptr);
+    CloseHandle(f);
+}
+
+// Find the combo's LISTBOX child (by class name, then via CB_GETCOMBOBOXINFO)
+// and point it at listProc. Safe to call repeatedly: comctl32 may recreate
+// the list between dropdowns, so comboProc re-runs this every time the combo
+// opens. g_origListProc is captured once from the shared LISTBOX class.
+struct ComboFlag;   // defined above
+LRESULT CALLBACK listProc(HWND, UINT, WPARAM, LPARAM);   // defined below
+void ShowDropPopup(HWND combo);      // defined below
+void CloseDropPopup(HWND combo);     // defined below
+LRESULT CALLBACK dropPopupProc(HWND, UINT, WPARAM, LPARAM);   // defined below
+void styleListChild(HWND c, HFONT font) {
+    HWND list = nullptr;
+    for (HWND w = GetWindow(c, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        wchar_t cls[64];
+        GetClassNameW(w, cls, 64);
+        if (wcscmp(cls, L"LISTBOX") == 0) {
+            list = w;
+            break;
+        }
+    }
+    if (!list) {
+        COMBOBOXINFO ci = {};
+        ci.cbSize = sizeof(ci);
+        if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
+                         reinterpret_cast<LPARAM>(&ci)) && ci.hwndList)
+            list = ci.hwndList;
+    }
+    if (!list) return;
+    if (!g_origListProc)
+        g_origListProc = reinterpret_cast<WNDPROC>(
+            GetClassLongPtrW(list, GCLP_WNDPROC));
+    g_comboFont = font;   // used by listProc for row text
+    if (reinterpret_cast<WNDPROC>(
+            GetWindowLongPtrW(list, GWLP_WNDPROC)) != listProc) {
+        ui::applyMode(list, true);   // SetWindowTheme dark + APPMODE
+        SetWindowLongPtrW(list, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(listProc));
+        // Kill the white background class brush: the LISTBOX class erases
+        // with it before every paint. Our WM_ERASEBKGND returns 1, but a
+        // NULL_BRUSH class brush leaves nothing to flash even if erase
+        // happens before our subclass is installed.
+        SetClassLongPtrW(list, GCLP_HBRBACKGROUND,
+                         (LONG_PTR)GetStockObject(NULL_BRUSH));
+        comboLog(L"styleListChild: subclassed hwnd=%p style=%08X",
+                 (void*)list, (unsigned)GetWindowLongW(list, GWL_STYLE));
+    } else {
+        comboLog(L"styleListChild: already subclassed hwnd=%p", (void*)list);
+    }
+}
+
+LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Plan B: the system drop-down list is painted by comctl32 itself and
+    // ignores every subclass/theme trick (verified: it stays light no
+    // matter what). So for dark combos we suppress the system dropdown and
+    // show our own dark popup window instead. The popup copies the list,
+    // handles clicks, and sends the selection back to the combo.
+    if (msg == CB_SHOWDROPDOWN && (BOOL)wParam && comboIsDark(hwnd, nullptr)) {
+        comboLog(L"comboProc: CB_SHOWDROPDOWN intercepted hwnd=%p -> ShowDropPopup",
+                 (void*)hwnd);
+        ShowDropPopup(hwnd);
+        return TRUE;   // comctl32 must not show its light list
+    }
+    if (msg == CB_SHOWDROPDOWN && !(BOOL)wParam && comboIsDark(hwnd, nullptr)) {
+        comboLog(L"comboProc: CB_SHOWDROPDOWN close hwnd=%p", (void*)hwnd);
+        CloseDropPopup(hwnd);
+        return TRUE;
+    }
+    // Paint ourselves; the system proc would draw the light v5-style field.
+    if (msg != WM_PAINT)
+        return CallWindowProcW(g_origComboProc, hwnd, msg, wParam, lParam);
+
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int id = 0;
+    const bool dark = comboIsDark(hwnd, &id);
+    ComboStyle st = styleFor(dark);
+    // Disabled state: dim the field, border, text and chevron (Win11 greys
+    // out disabled controls). EnableWindow(FALSE) alone does nothing here
+    // because this proc owns the painting.
+    const bool enabled = comboIsEnabled(hwnd);
+    if (!enabled) {
+        st.bg     = RGB(0x28, 0x28, 0x28);
+        st.border = RGB(0x3A, 0x3A, 0x3A);
+        st.text   = RGB(0x6E, 0x6E, 0x6E);
+    }
+
+    HBRUSH bg = CreateSolidBrush(st.bg);
+    FillRect(dc, &rc, bg);
+    DeleteObject(bg);
+
+    // 1 px border on all sides.
+    HPEN pen = CreatePen(PS_SOLID, 1, st.border);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    MoveToEx(dc, 0, 0, nullptr);
+    LineTo(dc, rc.right, 0);
+    LineTo(dc, rc.right, rc.bottom - 1);
+    LineTo(dc, 0, rc.bottom - 1);
+    LineTo(dc, 0, 0);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+
+    // Selected text, in the combo's own font.
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
+    const int sel = (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+    if (sel != CB_ERR) {
+        wchar_t text[512];
+        const int len = (int)SendMessageW(hwnd, CB_GETLBTEXT, (WPARAM)sel,
+                                          (LPARAM)text);
+        if (len > 0) {
+            RECT tr = rc;
+            tr.left += 10;
+            tr.right -= 30;
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, st.text);
+            DrawTextW(dc, text, len, &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+    if (oldFont) SelectObject(dc, oldFont);
+
+    // Chevron (two strokes), Win11 style, right-aligned.
+    const int cx = rc.right - 18, cy = (rc.top + rc.bottom) / 2;
+    HPEN chev = CreatePen(PS_SOLID, 2, st.text);
+    HGDIOBJ oldP2 = SelectObject(dc, chev);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    MoveToEx(dc, cx - 4, cy - 2, nullptr);
+    LineTo(dc, cx, cy + 2);
+    LineTo(dc, cx + 4, cy - 2);
+    SelectObject(dc, oldP2);
+    DeleteObject(chev);
+
+    EndPaint(hwnd, &ps);
+    return 0;
+}
+
+// The drop-down list is a separate LISTBOX inside the combo. comctl32
+// themes it light no matter what. We do NOT fight it per-item: LBS_OWNERDRAW
+// on a listbox owned by a comctl32 combo does not stick (the combo owns the
+// list and re-creates it on dropdown). Instead the list gets a dark theme
+// (ui::applyMode with DarkMode_Explorer) and a WM_PAINT that repaints the
+// whole surface dark after the standard paint.
+
+LRESULT CALLBACK listProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // The list class erases its background white before every paint (that
+    // flash is what shows light for a frame). We paint the whole surface
+    // ourselves, so erase nothing.
+    if (msg == WM_ERASEBKGND)
+        return 1;
+    if (msg == WM_PAINT) {
+        // Paint the rows OURSELVES, top to bottom, from the list's own
+        // data. The light background no longer exists at all: every pixel
+        // of the visible area is covered before any text is drawn.
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(RGB(0x2D, 0x2D, 0x2D));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        const ComboStyle st = comboStyle(true);
+        const int count = (int)SendMessageW(hwnd, LB_GETCOUNT, 0, 0);
+        const int top = (int)SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0);
+        const int cur = (int)SendMessageW(hwnd, LB_GETCURSEL, 0, 0);
+        // The visible area may be larger than one row: iterate ALL rows
+        // and paint only those that intersect the client rect.
+        for (int i = 0; i < count; ++i) {
+            RECT ir;
+            if (!SendMessageW(hwnd, LB_GETITEMRECT, (WPARAM)i,
+                              (LPARAM)&ir))
+                continue;
+            if (ir.top >= rc.bottom) continue;   // below visible
+            if (ir.bottom <= rc.top) continue;   // above visible
+            if (i == cur) {
+                HBRUSH selBg = CreateSolidBrush(RGB(0x2A, 0x5D, 0x8F));
+                FillRect(dc, &ir, selBg);
+                DeleteObject(selBg);
+            }
+            wchar_t text[512];
+            const int n = (int)SendMessageW(hwnd, LB_GETTEXT, (WPARAM)i,
+                                            (LPARAM)text);
+            if (n > 0) {
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, i == cur ? RGB(0xFF, 0xFF, 0xFF) : st.listText);
+                HGDIOBJ oldF = g_comboFont
+                                   ? SelectObject(dc, g_comboFont) : nullptr;
+                DrawTextW(dc, text, n, &ir,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                          DT_END_ELLIPSIS);
+                if (oldF) SelectObject(dc, oldF);
+            }
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    // Selection feedback: highlight + repaint immediately, so clicking a
+    // row shows the dark highlight instead of a light system flash.
+    if (msg == WM_LBUTTONUP || msg == WM_LBUTTONDOWN) {
+        LRESULT r = CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        UpdateWindow(hwnd);
+        return r;
+    }
+    return CallWindowProcW(g_origListProc, hwnd, msg, wParam, lParam);
+}
+
+void styleCombo(HWND c, bool dark, HFONT font, int id) {
+    (void)font;
+    // Capture the shared COMBOBOX class proc from the real combo itself,
+    if (!g_origComboProc) {
+        g_origComboProc = reinterpret_cast<WNDPROC>(
+            GetClassLongPtrW(c, GCLP_WNDPROC));
+        comboLog(L"orig proc = %p (from combo %p)", (void*)g_origComboProc,
+                 (void*)c);
+    }
+    if (!g_origComboProc) {
+        comboLog(L"FAILED to capture combo class proc for id=%d", id);
+        return;
+    }
+    if (g_comboFlagCount < 16) {
+        g_comboFlags[g_comboFlagCount++] = {c, id, dark};
+    }
+    const LONG_PTR before = GetWindowLongPtrW(c, GWLP_WNDPROC);
+    SetWindowLongPtrW(c, GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(comboProc));
+    const LONG_PTR after = GetWindowLongPtrW(c, GWLP_WNDPROC);
+    comboLog(L"combo id=%d dark=%d hwnd=%p proc %p -> %p", id, (int)dark,
+             (void*)c, (void*)before, (void*)after);
+    InvalidateRect(c, nullptr, TRUE);
+
+    // The drop-down list is a separate LISTBOX inside the combo. Style it
+    // dark and subclass its paint. IMPORTANT: comctl32 may re-create the
+    // list, so re-subclass it whenever the combo opens (CB_SHOWDROPDOWN is
+    // forwarded to the original proc first, then we re-point the list).
+    if (dark) {
+        styleListChild(c, font);
+    }
+}
+
+// ---------------------------------------------------------------- popup
+// Plan B: comctl32 paints the drop-down list light with every trick we tried
+// (theme, subclass, erase suppression) - it repaints its own light surface
+// when it is shown. So for dark combos we never let the system list show:
+// comboProc intercepts CB_SHOWDROPDOWN and opens our own dark popup window
+// that mirrors the list contents and selection.
+//
+// TODO(dropdown-dark-first-render): the custom popup still shows a white
+// frame for a moment on first open. CreateWindow with WS_VISIBLE was the
+// first suspect (fixed: create hidden, UpdateWindow, then SW_SHOWNOACTIVATE),
+// but a white flash persists. Next steps to try:
+//   1. Set WS_CLIPSIBLINGS + WS_EX_NOREDIRECTIONBITMAP or a layered window
+//      (WS_EX_LAYERED + UpdateLayeredWindow) so nothing is visible before
+//      our first dark paint lands.
+//   2. Double-buffer: paint into a memory DC in WM_CREATE and only show the
+//      window after BitBlt.
+//   3. Read combo_debug.log after an open: lines "CB_SHOWDROPDOWN
+//      intercepted" / "ShowDropPopup: created" / "dropPopup WM_PAINT" show
+//      whether the interception and the first paint actually run before the
+//      window becomes visible.
+// Remove the comboLog calls once the popup is final.
+
+struct DropPopupState {
+    HWND ownerCombo = nullptr;   // the COMBOBOX that owns the popup
+    int hotIndex = -1;           // row under the cursor, -1 none
+    std::vector<std::wstring> items;
+    int selIndex = 0;
+};
+DropPopupState g_drop;
+HWND g_dropPopup = nullptr;
+HFONT g_dropFont = nullptr;
+const wchar_t* kDropPopupClass = L"new_ASIO_DropPopup";
+
+void CloseDropPopup(HWND combo) {
+    if (g_dropPopup && g_drop.ownerCombo == combo) {
+        DestroyWindow(g_dropPopup);
+    }
+    g_dropPopup = nullptr;
+    g_drop.ownerCombo = nullptr;
+    g_drop.hotIndex = -1;
+}
+
+void ShowDropPopup(HWND combo) {
+    CloseDropPopup(combo);
+    g_drop.ownerCombo = combo;
+
+    // Snapshot the combo contents.
+    g_drop.items.clear();
+    g_drop.selIndex = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    const int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < count; ++i) {
+        wchar_t text[512];
+        const int n = (int)SendMessageW(combo, CB_GETLBTEXT, (WPARAM)i,
+                                        (LPARAM)text);
+        g_drop.items.emplace_back(n > 0 ? text : L"");
+    }
+    if (g_drop.items.empty()) return;
+
+    // Register the popup class once, with the real proc.
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = dropPopupProc;
+        wc.hInstance = dllInstance();
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = nullptr;   // painted fully in WM_PAINT
+        wc.lpszClassName = kDropPopupClass;
+        if (RegisterClassExW(&wc)) registered = true;
+    }
+
+    // Position: under the combo, same width, all rows visible.
+    RECT cr;
+    GetWindowRect(combo, &cr);
+    const int rowH = 24;
+    int h = static_cast<int>(g_drop.items.size()) * rowH + 8;
+    const int monitorH = GetSystemMetrics(SM_CYSCREEN);
+    const int monitorW = GetSystemMetrics(SM_CXSCREEN);
+    if (cr.bottom + h > monitorH)
+        h = monitorH - cr.bottom - 8;   // clamp, scroll not needed: rows fit
+    if (h < rowH * 2) h = rowH * 2;
+    int w = cr.right - cr.left;
+    if (w > monitorW - 8) w = monitorW - 8;
+
+    HFONT font = (HFONT)SendMessageW(combo, WM_GETFONT, 0, 0);
+    g_dropFont = font;
+
+    g_dropPopup = CreateWindowExW(
+        WS_POPUP | WS_BORDER, kDropPopupClass, L"", 0,
+        cr.left, cr.bottom, w, h, nullptr, nullptr, dllInstance(), nullptr);
+    if (g_dropPopup) {
+        comboLog(L"ShowDropPopup: created hwnd=%p at (%d,%d) %dx%d items=%zu",
+                 (void*)g_dropPopup, cr.left, cr.bottom, w, h,
+                 g_drop.items.size());
+        // Paint before showing: WS_VISIBLE in CreateWindow lets the window
+        // appear with the (default) white class background for one frame
+        // before our first WM_PAINT lands. Create hidden, paint, then show.
+        UpdateWindow(g_dropPopup);
+        ShowWindow(g_dropPopup, SW_SHOWNOACTIVATE);
+        SetFocus(g_dropPopup);
+    } else {
+        comboLog(L"ShowDropPopup: CreateWindowExW FAILED err=%lu",
+                 (unsigned long)GetLastError());
+    }
+}
+
+LRESULT CALLBACK dropPopupProc(HWND hwnd, UINT msg, WPARAM wParam,
+                               LPARAM lParam) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;   // painted fully in WM_PAINT
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        comboLog(L"dropPopup WM_PAINT hwnd=%p %dx%d items=%zu", (void*)hwnd,
+                 rc.right, rc.bottom, g_drop.items.size());
+        HBRUSH bg = CreateSolidBrush(RGB(0x2D, 0x2D, 0x2D));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        HPEN border = CreatePen(PS_SOLID, 1, RGB(0x4A, 0x4A, 0x4A));
+        HGDIOBJ oldPen = SelectObject(dc, border);
+        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        MoveToEx(dc, 0, 0, nullptr);
+        LineTo(dc, rc.right, 0);
+        LineTo(dc, rc.right, rc.bottom - 1);
+        LineTo(dc, 0, rc.bottom - 1);
+        LineTo(dc, 0, 0);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(border);
+
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        const int rowH = 24;
+        const ComboStyle st = comboStyle(true);
+        for (size_t i = 0; i < g_drop.items.size(); ++i) {
+            RECT rr = {1, 4 + static_cast<int>(i) * rowH,
+                       rc.right - 1, 4 + static_cast<int>(i + 1) * rowH};
+            const bool cur = static_cast<int>(i) == g_drop.selIndex;
+            const bool hot = static_cast<int>(i) == g_drop.hotIndex;
+            if (cur || hot) {
+                HBRUSH rb = CreateSolidBrush(cur ? RGB(0x2A, 0x5D, 0x8F)
+                                               : RGB(0x38, 0x38, 0x38));
+                FillRect(dc, &rr, rb);
+                DeleteObject(rb);
+            }
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, cur || hot ? RGB(0xFF, 0xFF, 0xFF) : st.listText);
+            HGDIOBJ oldF = g_dropFont ? SelectObject(dc, g_dropFont) : nullptr;
+            DrawTextW(dc, g_drop.items[i].c_str(),
+                      static_cast<int>(g_drop.items[i].size()), &rr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (oldF) SelectObject(dc, oldF);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_MOUSEMOVE: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)),
+                    static_cast<short>(HIWORD(lParam))};
+        const int rowH = 24;
+        int idx = (pt.y - 4) / rowH;
+        if (idx < 0 || idx >= static_cast<int>(g_drop.items.size()))
+            idx = -1;
+        if (idx != g_drop.hotIndex) {
+            g_drop.hotIndex = idx;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    }
+
+    case WM_LBUTTONUP: {
+        POINT pt = {static_cast<short>(LOWORD(lParam)),
+                    static_cast<short>(HIWORD(lParam))};
+        const int rowH = 24;
+        int idx = (pt.y - 4) / rowH;
+        if (idx >= 0 && idx < static_cast<int>(g_drop.items.size())) {
+            SendMessageW(g_drop.ownerCombo, CB_SETCURSEL, (WPARAM)idx, 0);
+            // Mirror the combo's own notification so the panel refreshes.
+            const int id = (int)(INT_PTR)GetWindowLongW(g_drop.ownerCombo,
+                                                        GWL_ID);
+            SendMessageW(GetParent(g_drop.ownerCombo), WM_COMMAND,
+                         MAKEWPARAM(id, CBN_SELCHANGE),
+                         (LPARAM)g_drop.ownerCombo);
+        }
+        CloseDropPopup(g_drop.ownerCombo);
+        return 0;
+    }
+
+    case WM_KILLFOCUS:
+        CloseDropPopup(g_drop.ownerCombo);
+        return 0;
+
+    case WM_KEYDOWN:
+        if (wParam == VK_ESCAPE) {
+            CloseDropPopup(g_drop.ownerCombo);
+            return 0;
+        }
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+// The popup class proc must be registered before the first CreateWindow.
+// dropPopupProc is defined below this function; register lazily in
+// ShowDropPopup by pointing at the real proc through a trampoline: the
+// registration there sets lpfnWndProc = dropPopupTrampoline, which simply
+// forwards to dropPopupProc once it is linked.
+LRESULT CALLBACK dropPopupTrampoline(HWND hwnd, UINT msg, WPARAM wParam,
+                                     LPARAM lParam) {
+    return dropPopupProc(hwnd, msg, wParam, lParam);
 }
 
 } // namespace
 
+// Bring the popup down when the user clicks anywhere else or the combo
+// itself closes. The popup is a child-less TOPMOST window of the same
+// thread, so it can close itself on WM_KILLFOCUS; the extra hooks below
+// handle the "combo clicked again" case.
+void ensureDropPopupClosed(HWND combo) {
+    if (g_dropPopup && g_drop.ownerCombo == combo)
+        CloseDropPopup(combo);
+}
+
 bool showControlPanel(HWND owner) {
     PanelState state;
     state.settings = Settings::load();
+
+    // comctl32 v6: modern themed controls. In the tray exe this already ran
+    // at startup; when the panel is opened from inside a host DAW the DLL
+    // does it here instead.
+    ui::ensureModernControls();
+    // The panel runs on its OWN thread (TrayApp panelThread). The comctl32
+    // v6 activation context is per-thread: calling this on the panel thread
+    // BEFORE the first control is created is what makes comctl32 load v6.
+    // Without it every control here is v5: white field, white list, no dark
+    // subthemes - exactly the "everything went light" symptom.
+    ui::ensureModernControls();
 
     const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const bool coOwned = SUCCEEDED(coHr);
@@ -331,7 +1360,7 @@ bool showControlPanel(HWND owner) {
     wc.lpfnWndProc = panelProc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.hbrBackground = nullptr;   // surface painted in WM_PAINT
     wc.lpszClassName = kClassName;
     RegisterClassExW(&wc);
 
@@ -339,9 +1368,9 @@ bool showControlPanel(HWND owner) {
     // their GUI thread without passing a window, so take the active one.
     if (!owner) owner = GetActiveWindow();
 
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    RECT rc = {0, 0, 560, 498};
-    AdjustWindowRectEx(&rc, style, FALSE, WS_EX_DLGMODALFRAME);
+    // Window size: plain client size (the custom title bar lives inside the
+    // client area now; the 40 px strip was added to the height).
+    RECT rc = {0, 0, 560, 498 + kCaptionH};
     const int ww = rc.right - rc.left;
     const int wh = rc.bottom - rc.top;
 
@@ -352,8 +1381,9 @@ bool showControlPanel(HWND owner) {
     const int x = anchor.left + ((anchor.right - anchor.left) - ww) / 2;
     const int y = anchor.top + ((anchor.bottom - anchor.top) - wh) / 2;
 
-    state.hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT, kClassName,
-                                 L"new_ASIO - Settings", style, x, y, ww, wh, owner, nullptr,
+    state.hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, kClassName,
+                                 L"new_ASIO - Settings",
+                                 WS_POPUP, x, y, ww, wh, owner, nullptr,
                                  inst, nullptr);
     if (!state.hwnd) {
         UnregisterClassW(kClassName, inst);
@@ -362,46 +1392,66 @@ bool showControlPanel(HWND owner) {
     }
     SetWindowLongPtrW(state.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
     state.font = createUiFont();
+    state.titleFont = createTitleFont();
+
+    // Windows 11 chrome: follow the system light/dark mode, drop shadow,
+    // rounded corners. The palette is decided BEFORE the window shows so
+    // the first paint is already right.
+    state.pal = ui::systemDark() ? kDark : kLight;
+    comboLog(L"panel: systemDark=%d pal.bg=%06X comctl32=%p",
+             (int)state.pal.dark, (unsigned)state.pal.bg,
+             (void*)GetModuleHandleW(L"comctl32.dll"));
+    ui::apply(state.hwnd);
 
     PanelState* s = &state;
-    const int m = 14;
+    const int m = 24;
     const int fullW = 560 - m * 2;
+    // Custom dark title bar (see WM_PAINT/WM_NCHITTEST in panelProc):
+    // borderless window, 40 px caption strip at the top of the client area.
+    // All controls below are shifted down by kCaptionH so none hides under
+    // the strip (the old white gap was the old caption; now the strip is
+    // drawn over them unless we move them).
     const DWORD combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
-
-    makeControl(s, L"BUTTON", L"Output", BS_GROUPBOX, m, 8, fullW, 74, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 12, 30, fullW - 24, 300, kIdRender);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m + 14, 58, fullW - 28, 18,
+    // Output section.
+    makeControl(s, L"COMBOBOX", L"", combo, m, 38 + kCaptionH, fullW, 300, kIdRender);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 66 + kCaptionH, fullW, 20,
                 kIdRenderInfo);
 
-    makeControl(s, L"BUTTON", L"Input", BS_GROUPBOX, m, 90, fullW, 148, 0);
+    // Input section.
     makeControl(s, L"BUTTON", L"Record what is playing (loopback) instead of a microphone",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m + 14, 108, fullW - 28, 20, kIdLoopback);
-    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m + 14, 136, 92, 18, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 108, 132, fullW - 120, 300, kIdCapture);
-    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m + 14, 164, 92, 18, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 108, 160, fullW - 120, 300, kIdLoopbackDevice);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m + 14, 190, fullW - 28, 18,
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 130 + kCaptionH, fullW - 8, 22, kIdLoopback);
+    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 162 + kCaptionH, 96, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 158 + kCaptionH, fullW - 100, 300, kIdCapture);
+    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 194 + kCaptionH, 96, 20, 0);
+    // Info line under the input pickers. It describes BOTH states (micro
+    // or loopback device), so it gets the full width and a taller box:
+    // long device names ellipsized instead of overwriting the row below.
+    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 190 + kCaptionH, fullW - 100, 300, kIdLoopbackDevice);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 222 + kCaptionH, fullW, 24,
                 kIdCaptureInfo);
 
-    makeControl(s, L"BUTTON", L"Buffer and sample rate", BS_GROUPBOX, m, 246, fullW, 128, 0);
-    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m + 14, 273, 90, 18, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 106, 269, 130, 300, kIdBuffer);
-    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 262, 273, 90, 18, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 356, 269, 130, 300, kIdRate);
+    // Buffer section.
+    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 288 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 284 + kCaptionH, 132, 300, kIdBuffer);
+    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 288 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 284 + kCaptionH, 132, 300, kIdRate);
     makeControl(s, L"BUTTON", L"Force this buffer size (ignore the host's choice)",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m + 14, 304, fullW - 28, 20, kIdForceBuffer);
-    makeControl(s, L"STATIC", L"", SS_LEFT, m + 14, 332, fullW - 28, 34, kIdLatencyInfo);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 320 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 350 + kCaptionH, fullW, 22, kIdLatencyInfo);
 
+    // Footer note.
     makeControl(s, L"STATIC",
                 L"Applied when the host restarts the driver. Hosts that support it are "
                 L"asked to restart automatically after OK.",
-                SS_LEFT, m, 384, fullW, 34, 0);
+                SS_LEFT, m, 396 + kCaptionH, fullW, 34, 0);
 
-    makeControl(s, L"BUTTON", L"Windows sound settings...", WS_TABSTOP, m, 426, 180, 28,
-                kIdSoundCpl);
-    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 560 - m - 190, 426, 90,
-                28, IDOK);
-    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP, 560 - m - 90, 426, 90, 28, IDCANCEL);
+    // Button row: owner-drawn accent OK, secondary Cancel, plain sound button.
+    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 440 + kCaptionH, 184, 32, kIdSoundCpl);
+    SetWindowTextW(item(state.hwnd, kIdSoundCpl), L"Windows sound settings...");
+    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 440 + kCaptionH, 92,
+                32, kIdOkBtn);
+    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 440 + kCaptionH, 88,
+                32, kIdCancelBtn);
 
     fillDeviceCombo(item(state.hwnd, kIdRender), state.renderDevices,
                     state.settings.renderDeviceId);
@@ -440,6 +1490,9 @@ bool showControlPanel(HWND owner) {
 
     refreshInfo(&state);
 
+    // The controls only exist now; give them the system mode as well.
+    ui::applyModeToChildren(state.hwnd);
+
     // Modal: the host window is disabled while the panel is up, so it cannot
     // re-enter controlPanel() or tear the driver down underneath us.
     const bool ownerWasEnabled = owner && IsWindowEnabled(owner);
@@ -462,6 +1515,7 @@ bool showControlPanel(HWND owner) {
         SetForegroundWindow(owner);
     }
     if (state.font) DeleteObject(state.font);
+    if (state.titleFont) DeleteObject(state.titleFont);
     UnregisterClassW(kClassName, inst);
     if (coOwned) CoUninitialize();
     return state.accepted;

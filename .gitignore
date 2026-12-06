@@ -1,0 +1,11 @@
+# build artifacts
+*.o
+*.obj
+*.exe.bak
+
+# debug dumps
+rsrc*.bin
+probe*
+
+# built tools (rebuild from .cpp)
+tools/*.exe
