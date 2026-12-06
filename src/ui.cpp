@@ -191,13 +191,21 @@ void apply(HWND hwnd) {
             GetProcAddress(dwm, "DwmSetWindowAttribute"));
         if (set) {
             // Dark title bar to match the system mode (attr 19 old builds,
-            // 20 on 20H1+).
+            // 20 on 20H1+). On Win11 the caption must be repainted after
+            // the attribute changes, otherwise the caption keeps the light
+            // title text and X until the window is redrawn.
             const DWORD darkMode = dark ? 1 : 0;
             set(hwnd, 19, &darkMode, sizeof(darkMode));
-            set(hwnd, 20, &darkMode, sizeof(darkMode));
+            const HRESULT hr20 = set(hwnd, 20, &darkMode, sizeof(darkMode));
             // 34 = DWMWA_WINDOW_CORNER_PREFERENCE: 2 = rounded (Win11).
             const DWORD round = 2;
             set(hwnd, 34, &round, sizeof(round));
+            // Force a non-client redraw so the caption picks up the new mode.
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+                         SWP_NOZORDER | SWP_NOOWNERZORDER);
+            RedrawWindow(hwnd, nullptr, nullptr,
+                         RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME);
         }
     }
 

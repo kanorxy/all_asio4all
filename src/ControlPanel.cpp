@@ -279,7 +279,9 @@ void refreshInfo(PanelState* s) {
     if (loopback) {
         const std::wstring id = selectedDeviceId(h, kIdLoopbackDevice, s->renderDevices);
         std::wstring text = describeDevice(eRender, id);
-        text += L"  [loopback: records what is playing]";
+        // The line below already carries the "[loopback: ...]" marker; do
+        // not append a second one - the label would merge into one unreadable
+        // string when the checkbox toggles.
         SetWindowTextW(item(h, kIdCaptureInfo), text.c_str());
     } else {
         SetWindowTextW(item(h, kIdCaptureInfo),
@@ -615,11 +617,26 @@ HWND makeControl(PanelState* s, const wchar_t* cls, const wchar_t* text, DWORD s
     // The combo's drop-down list is a separate window; theme it too so the
     // list opens dark. It exists from creation for CBS_DROPDOWNLIST.
     if (c && cls[0] == L'C') {
-        COMBOBOXINFO ci = {};
-        ci.cbSize = sizeof(ci);
-        if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0, reinterpret_cast<LPARAM>(&ci)) &&
-            ci.hwndList)
-            ui::applyMode(ci.hwndList, s->pal.dark);
+        // Find the combo's own LISTBOX child directly: CB_GETCOMBOBOXINFO
+        // returns the list only while the combo is dropped down, so at
+        // creation time it can come back empty.
+        HWND list = nullptr;
+        for (HWND w = GetWindow(c, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT)) {
+            wchar_t cls[64];
+            GetClassNameW(w, cls, 64);
+            if (wcscmp(cls, L"LISTBOX") == 0) {
+                list = w;
+                break;
+            }
+        }
+        if (!list) {
+            COMBOBOXINFO ci = {};
+            ci.cbSize = sizeof(ci);
+            if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
+                             reinterpret_cast<LPARAM>(&ci)) && ci.hwndList)
+                list = ci.hwndList;
+        }
+        if (list) ui::applyMode(list, s->pal.dark);
         // comctl32's combo part has no dark subtheme; draw it ourselves.
         styleCombo(c, s->pal.dark, s->font, (int)(INT_PTR)GetWindowLongW(c, GWL_ID));
     }
@@ -785,6 +802,21 @@ LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 // (after WM_MEASUREITEM fixes the height) and we paint a dark row.
 
 LRESULT CALLBACK listProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // The whole-list background: comctl32 fills it COLOR_WINDOW (white)
+    // before the rows. Paint it dark here.
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(RGB(0x2D, 0x2D, 0x2D));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        EndPaint(hwnd, &ps);
+        // Rows are drawn by the listbox itself via WM_DRAWITEM (owner-draw);
+        // do not call the original proc, it repaints the light background.
+        return 0;
+    }
     if (msg == WM_MEASUREITEM) {
         auto* mi = reinterpret_cast<LPMEASUREITEMSTRUCT>(lParam);
         if (mi && mi->CtlType == ODT_LISTBOX) {
@@ -870,23 +902,40 @@ void styleCombo(HWND c, bool dark, HFONT font, int id) {
     // The drop-down list is a separate LISTBOX inside the combo. comctl32
     // themes it light no matter what; switch it to owner-draw and paint the
     // rows dark ourselves. Owner-draw must be set before any items exist.
+    // CB_GETCOMBOBOXINFO reports the list only while dropped down, so find
+    // the list box as a direct child window instead.
     if (dark) {
-        COMBOBOXINFO ci = {};
-        ci.cbSize = sizeof(ci);
-        if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
-                         reinterpret_cast<LPARAM>(&ci)) && ci.hwndList) {
+        HWND list = nullptr;
+        for (HWND w = GetWindow(c, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT)) {
+            wchar_t cls[64];
+            GetClassNameW(w, cls, 64);
+            if (wcscmp(cls, L"LISTBOX") == 0) {
+                list = w;
+                break;
+            }
+        }
+        if (!list) {
+            COMBOBOXINFO ci = {};
+            ci.cbSize = sizeof(ci);
+            if (SendMessageW(c, CB_GETCOMBOBOXINFO, 0,
+                             reinterpret_cast<LPARAM>(&ci)) && ci.hwndList)
+                list = ci.hwndList;
+        }
+        if (list) {
             if (!g_origListProc)
                 g_origListProc = reinterpret_cast<WNDPROC>(
-                    GetClassLongPtrW(ci.hwndList, GCLP_WNDPROC));
-            LONG_PTR lst = GetWindowLongPtrW(ci.hwndList, GWL_STYLE);
+                    GetClassLongPtrW(list, GCLP_WNDPROC));
+            LONG_PTR lst = GetWindowLongPtrW(list, GWL_STYLE);
             lst |= LBS_OWNERDRAWFIXED | LBS_HASSTRINGS;
-            SetWindowLongPtrW(ci.hwndList, GWL_STYLE, lst);
-            SetWindowLongPtrW(ci.hwndList, GWLP_WNDPROC,
+            SetWindowLongPtrW(list, GWL_STYLE, lst);
+            SetWindowLongPtrW(list, GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(listProc));
             g_comboFont = font;   // used by listProc for row text
             comboLog(L"list hwnd=%p origProc=%p style=%lx",
-                     (void*)ci.hwndList, (void*)g_origListProc,
-                     (unsigned long)(GetWindowLongW(ci.hwndList, GWL_STYLE)));
+                     (void*)list, (void*)g_origListProc,
+                     (unsigned long)(GetWindowLongW(list, GWL_STYLE)));
+        } else {
+            comboLog(L"NO LIST FOUND for combo id=%d", id);
         }
     }
 }
@@ -950,6 +999,9 @@ bool showControlPanel(HWND owner) {
     // Windows 11 chrome: follow the system light/dark mode, drop shadow,
     // rounded corners.
     state.pal = ui::systemDark() ? kDark : kLight;
+    // Dark title bar must be set BEFORE the first paint of the caption,
+    // otherwise the caption flashes/appears light (white X, dark-on-light
+    // title). ui::apply reads systemDark() itself.
     ui::apply(state.hwnd);
 
     PanelState* s = &state;
@@ -959,7 +1011,7 @@ bool showControlPanel(HWND owner) {
 
     // Output section.
     makeControl(s, L"COMBOBOX", L"", combo, m, 38, fullW, 300, kIdRender);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 70, fullW, 18,
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 66, fullW, 20,
                 kIdRenderInfo);
 
     // Input section.
@@ -968,8 +1020,11 @@ bool showControlPanel(HWND owner) {
     makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 162, 96, 20, 0);
     makeControl(s, L"COMBOBOX", L"", combo, m + 100, 158, fullW - 100, 300, kIdCapture);
     makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 194, 96, 20, 0);
+    // Info line under the input pickers. It describes BOTH states (micro
+    // or loopback device), so it gets the full width and a taller box:
+    // long device names ellipsized instead of overwriting the row below.
     makeControl(s, L"COMBOBOX", L"", combo, m + 100, 190, fullW - 100, 300, kIdLoopbackDevice);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 220, fullW, 18,
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 222, fullW, 24,
                 kIdCaptureInfo);
 
     // Buffer section.
