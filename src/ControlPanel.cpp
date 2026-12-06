@@ -491,10 +491,19 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         if (di->CtlType == ODT_STATIC) {
+            // Erase the item rect FIRST, with the panel surface: an
+            // SS_OWNERDRAW static is never erased by Windows, so a stale
+            // label (e.g. the old "Microphone (...)" line under Loopback
+            // source) would otherwise stay under the new text and the two
+            // would read as one garbled string.
+            RECT rc = di->rcItem;
+            HBRUSH bg = CreateSolidBrush(s->pal.bg);
+            FillRect(di->hDC, &rc, bg);
+            DeleteObject(bg);
+
             wchar_t text[512];
             const int n = GetWindowTextW(di->hwndItem, text, 511);
             if (n > 0) {
-                RECT rc = di->rcItem;
                 SetBkMode(di->hDC, TRANSPARENT);
                 SetTextColor(di->hDC, s->pal.dark ? kPaletteDarkText : s->pal.text);
                 HGDIOBJ oldFont = nullptr;
