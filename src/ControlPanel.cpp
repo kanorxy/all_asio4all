@@ -111,7 +111,9 @@ struct PanelState {
     bool okHover = false;
     bool okDown = false;
     bool cancelHover = false;
+    bool soundHover = false;
     Palette pal = kLight;
+    HBRUSH bgBrush = nullptr;   // panel surface brush for WM_CTLCOLOR*
 };
 
 template <class T> void safeRelease(T*& p) {
@@ -469,6 +471,21 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return TRUE;
         }
 
+        if (di->CtlID == kIdSoundCpl) {
+            // Secondary button, same look as Cancel but with its own label.
+            const wchar_t* text = L"Windows sound settings...";
+            const bool hover = s->soundHover;
+            const bool down = (di->itemState & ODS_SELECTED) != 0;
+            RECT rc = di->rcItem;
+            paintButton(di->hDC, rc, text, false, hover, down, s->font, s->pal);
+            if (di->itemState & ODS_FOCUS) {
+                RECT fr = rc;
+                InflateRect(&fr, -3, -3);
+                DrawFocusRect(di->hDC, &fr);
+            }
+            return TRUE;
+        }
+
         if (di->CtlType == ODT_STATIC) {
             wchar_t text[512];
             const int n = GetWindowTextW(di->hwndItem, text, 511);
@@ -487,16 +504,35 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
     }
 
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORBTN: {
+        // Standard controls ask the parent for their colours. Without this
+        // they fall back to COLOR_WINDOW (white) and the panel shows white
+        // rectangles around checkboxes and labels. Answer with the panel
+        // surface so everything blends in.
+        if (!s) break;
+        HDC dc = (HDC)wParam;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, s->pal.dark ? kPaletteDarkText : s->pal.text);
+        // A static brush: the panel repaints its own background.
+        if (!s->bgBrush) s->bgBrush = CreateSolidBrush(s->pal.bg);
+        return (LRESULT)s->bgBrush;
+    }
+
     case WM_MOUSEMOVE: {
         if (!s) break;
         POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
-        RECT rcOk = {}, rcCancel = {};
+        RECT rcOk = {}, rcCancel = {}, rcSound = {};
         GetWindowRect(item(hwnd, kIdOkBtn), &rcOk);
         MapWindowPoints(HWND_DESKTOP, hwnd, (POINT*)&rcOk, 2);
         GetWindowRect(item(hwnd, kIdCancelBtn), &rcCancel);
         MapWindowPoints(HWND_DESKTOP, hwnd, (POINT*)&rcCancel, 2);
+        GetWindowRect(item(hwnd, kIdSoundCpl), &rcSound);
+        MapWindowPoints(HWND_DESKTOP, hwnd, (POINT*)&rcSound, 2);
         const bool overOk = PtInRect(&rcOk, pt) != FALSE;
         const bool overCancel = PtInRect(&rcCancel, pt) != FALSE;
+        const bool overSound = PtInRect(&rcSound, pt) != FALSE;
         if (overOk != s->okHover) {
             s->okHover = overOk;
             InvalidateRect(item(hwnd, kIdOkBtn), nullptr, TRUE);
@@ -505,6 +541,10 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             s->cancelHover = overCancel;
             InvalidateRect(item(hwnd, kIdCancelBtn), nullptr, TRUE);
         }
+        if (overSound != s->soundHover) {
+            s->soundHover = overSound;
+            InvalidateRect(item(hwnd, kIdSoundCpl), nullptr, TRUE);
+        }
         return 0;
     }
 
@@ -512,8 +552,9 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         // Hand pointer over the owner-drawn buttons: Windows does not do it
         // for BS_OWNERDRAW.
         if ((HWND)lParam == item(hwnd, kIdOkBtn) ||
-            (HWND)lParam == item(hwnd, kIdCancelBtn)) {
-            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
+            (HWND)lParam == item(hwnd, kIdCancelBtn) ||
+            (HWND)lParam == item(hwnd, kIdSoundCpl)) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return TRUE;
         }
         break;
@@ -544,6 +585,7 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (s && s->bgBrush) { DeleteObject(s->bgBrush); s->bgBrush = nullptr; }
         PostQuitMessage(0);
         return 0;
     }
