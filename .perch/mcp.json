@@ -7,7 +7,7 @@
         "-y",
         "@playwright/mcp@0.0.75",
         "--config",
-        "C:\\Users\\User\\.perch\\playwright-mcp-browser.json"
+        "C:\\Users\\admin\\.perch\\playwright-mcp-browser.json"
       ]
     }
   }

@@ -14,7 +14,7 @@ namespace new_asio {
 class AsioDriver : public IASIO {
 public:
     AsioDriver();
-    ~AsioDriver();
+    ~AsioDriver() override;
 
     // IUnknown, inherited through IASIO. Hosts call these.
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override;
@@ -25,7 +25,7 @@ public:
     ASIOBool init(void* sysHandle) override;
     void getDriverName(char* name) override;
     long getDriverVersion() override;
-    void getErrorMessage(char* string) override;
+    void getDriverError(ASIOError* err) override;
     ASIOError start() override;
     ASIOError stop() override;
     ASIOError getChannels(long* numInputChannels, long* numOutputChannels) override;

@@ -302,13 +302,15 @@ void refreshInfo(PanelState* s) {
                                       selectedDeviceId(h, kIdCapture, s->captureDevices)).c_str());
     }
 
-    // ASIO quantum only. Shared WASAPI adds its own engine period on top.
+    // Only arithmetic we can stand behind: the ASIO buffer itself. The shared
+    // engine adds its own period on top (about 10 ms per direction on typical
+    // onboard hardware), which the host reads from getLatencies().
     const int frames = selectedBuffer(h);
     const int rate = selectedRate(h);
     const int tenthsMs = static_cast<int>((frames * 10000LL) / rate);
     wchar_t buf[256];
     std::swprintf(buf, 256,
-                  L"ASIO buffer: %d samples = %d.%d ms at %d Hz. Shared Windows period adds ~3-10 ms/side.",
+                  L"ASIO buffer: %d samples = %d.%d ms at %d Hz, plus the Windows engine period.",
                   frames, tenthsMs / 10, tenthsMs % 10, rate);
     SetWindowTextW(item(h, kIdLatencyInfo), buf);
 }
@@ -373,10 +375,9 @@ void fillRound(HDC dc, const RECT& rc, COLORREF color) {
     HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
     ExtSelectClipRgn(dc, rgn, RGN_AND);
     DeleteObject(rgn);
-    // PATCOPY fills with the selected brush. BLACKNESS ignores the brush and
-    // painted all bottom-row buttons black (unreadable in the light theme).
+    // PatBlt with BLACKNESS paints through the selected brush.
     PatBlt(dc, rc.left, rc.top, rc.right - rc.left + 1, rc.bottom - rc.top + 1,
-           PATCOPY);
+           BLACKNESS);
     SelectClipRgn(dc, nullptr);
     SelectObject(dc, oldB);
     DeleteObject(b);

@@ -17,15 +17,12 @@ namespace dbg {
 inline const char* LogPath() {
     static char path[MAX_PATH] = {0};
     if (path[0] == 0) {
-        char base[MAX_PATH] = {0};
-        DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, MAX_PATH);
+        char tmp[MAX_PATH] = {0};
+        DWORD n = GetEnvironmentVariableA("TEMP", tmp, MAX_PATH);
         if (n > 0 && n < MAX_PATH) {
-            std::snprintf(path, MAX_PATH, "%s\\new_ASIO\\debug.log", base);
-            char dir[MAX_PATH] = {0};
-            std::snprintf(dir, MAX_PATH, "%s\\new_ASIO", base);
-            CreateDirectoryA(dir, nullptr);
+            std::snprintf(path, MAX_PATH, "%s\\new_asio_debug.log", tmp);
         } else {
-            std::snprintf(path, MAX_PATH, "C:\\Users\\Public\\new_asio_debug.log");
+            std::snprintf(path, MAX_PATH, "C:\\new_asio_debug.log");
         }
     }
     return path;
