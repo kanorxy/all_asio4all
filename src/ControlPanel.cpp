@@ -375,9 +375,12 @@ void fillRound(HDC dc, const RECT& rc, COLORREF color) {
     HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
     ExtSelectClipRgn(dc, rgn, RGN_AND);
     DeleteObject(rgn);
-    // PatBlt with BLACKNESS paints through the selected brush.
+    // PATCOPY fills with the SELECTED BRUSH. BLACKNESS ignores the brush and
+    // paints the rect solid black, which turned OK, Cancel and "Windows sound
+    // settings" into black slabs in the light theme. Do not switch this back:
+    // it was already reverted once by mistake (commit 3d6e024).
     PatBlt(dc, rc.left, rc.top, rc.right - rc.left + 1, rc.bottom - rc.top + 1,
-           BLACKNESS);
+           PATCOPY);
     SelectClipRgn(dc, nullptr);
     SelectObject(dc, oldB);
     DeleteObject(b);
