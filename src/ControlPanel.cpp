@@ -302,15 +302,13 @@ void refreshInfo(PanelState* s) {
                                       selectedDeviceId(h, kIdCapture, s->captureDevices)).c_str());
     }
 
-    // Only arithmetic we can stand behind: the ASIO buffer itself. The shared
-    // engine adds its own period on top (about 10 ms per direction on typical
-    // onboard hardware), which the host reads from getLatencies().
+    // ASIO quantum only. Shared WASAPI adds its own engine period on top.
     const int frames = selectedBuffer(h);
     const int rate = selectedRate(h);
     const int tenthsMs = static_cast<int>((frames * 10000LL) / rate);
     wchar_t buf[256];
     std::swprintf(buf, 256,
-                  L"ASIO buffer: %d samples = %d.%d ms at %d Hz, plus the Windows engine period.",
+                  L"ASIO buffer: %d samples = %d.%d ms at %d Hz. Shared Windows period adds ~3-10 ms/side.",
                   frames, tenthsMs / 10, tenthsMs % 10, rate);
     SetWindowTextW(item(h, kIdLatencyInfo), buf);
 }
