@@ -373,9 +373,12 @@ void fillRound(HDC dc, const RECT& rc, COLORREF color) {
     HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
     ExtSelectClipRgn(dc, rgn, RGN_AND);
     DeleteObject(rgn);
-    // PatBlt with BLACKNESS paints through the selected brush.
+    // PATCOPY fills with the selected brush. BLACKNESS was wrong here: it is a
+    // raster op that forces every pixel to black and ignores the brush, so all
+    // three bottom-row buttons painted black in BOTH themes (light theme: black
+    // buttons with dark text on top, i.e. unreadable).
     PatBlt(dc, rc.left, rc.top, rc.right - rc.left + 1, rc.bottom - rc.top + 1,
-           BLACKNESS);
+           PATCOPY);
     SelectClipRgn(dc, nullptr);
     SelectObject(dc, oldB);
     DeleteObject(b);
