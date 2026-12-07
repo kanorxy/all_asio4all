@@ -99,17 +99,33 @@ bool WasapiEngine::openStream(Stream& s, EDataFlow flow, const std::wstring& dev
     if (loopback) {
         flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
 
-        // 100 ms of endpoint buffer. Loopback packets arrive in engine-period
-        // chunks and the ASIO thread drains them in bufferSize bites, so the
-        // buffer has to be deeper than one period to avoid overruns.
-        //
-        // 100 ms, NOT 200: the host is told the input latency is
-        // bufferSize + periodFrames (see AsioDriver::getLatencies), so whatever
-        // is put here becomes the delay a DAW reports for the input. At 200 ms
-        // the host reported 220 ms of input latency, and a track monitoring its
-        // input played the captured copy a fifth of a second late - which is
-        // heard as a clear echo, not as latency.
-        const REFERENCE_TIME dur = 1000000;  // 100 ns units -> 100 ms
+        // Loopback cannot use InitializeSharedAudioStream. Ask for a shallow
+        // endpoint buffer: a few engine periods of headroom is enough to absorb
+        // scheduler jitter. A 100 ms buffer previously showed up as ~90 ms of
+        // grid offset in Audition when recording what is playing.
+        UINT32 defPeriod = 0, fundPeriod = 0, minPeriod = 0, maxPeriod = 0;
+        IAudioClient3* c3 = nullptr;
+        if (SUCCEEDED(s.client->QueryInterface(__uuidof(IAudioClient3),
+                                               reinterpret_cast<void**>(&c3))) && c3) {
+            c3->GetSharedModeEnginePeriod(s.format, &defPeriod, &fundPeriod,
+                                          &minPeriod, &maxPeriod);
+            c3->Release();
+        }
+        UINT32 periodGuess = minPeriod > 0 ? minPeriod
+                            : (fundPeriod > 0 ? fundPeriod : defPeriod);
+        if (periodGuess == 0) {
+            periodGuess = static_cast<UINT32>(s.sampleRate / 100.0); // ~10 ms
+        }
+        if (periodGuess == 0) periodGuess = 480;
+
+        // Three periods, clamped to 20..40 ms. Deep enough to avoid overruns,
+        // shallow enough not to park a tenth of a second in the endpoint.
+        const double rate = s.sampleRate > 0.0 ? s.sampleRate : 48000.0;
+        REFERENCE_TIME dur = static_cast<REFERENCE_TIME>(
+            (10000000.0 * static_cast<double>(periodGuess) * 3.0) / rate);
+        if (dur < 200000) dur = 200000;   // 20 ms
+        if (dur > 400000) dur = 400000;   // 40 ms
+
         hr = s.client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, dur, 0, s.format, nullptr);
         if (FAILED(hr)) {
             char msg[160];
@@ -123,24 +139,11 @@ bool WasapiEngine::openStream(Stream& s, EDataFlow flow, const std::wstring& dev
         hr = s.client->GetBufferSize(&s.bufferFrames);
         if (FAILED(hr)) { err = "GetBufferSize failed"; return false; }
 
-        // The period is the engine's own tick, NOT the whole buffer. Reporting
-        // the full buffer as the period would tell the host the input is a
-        // buffer-length late, which is the echo described above.
-        UINT32 defPeriod = 0, fundPeriod = 0, minPeriod = 0, maxPeriod = 0;
-        IAudioClient3* c3 = nullptr;
-        if (SUCCEEDED(s.client->QueryInterface(__uuidof(IAudioClient3),
-                                               reinterpret_cast<void**>(&c3))) && c3) {
-            if (SUCCEEDED(c3->GetSharedModeEnginePeriod(s.format, &defPeriod, &fundPeriod,
-                                                        &minPeriod, &maxPeriod))) {
-                s.periodFrames = fundPeriod > 0 ? fundPeriod : defPeriod;
-            }
-            c3->Release();
+        // Period is the engine tick, not the whole endpoint buffer.
+        s.periodFrames = periodGuess;
+        if (s.periodFrames == 0 || s.periodFrames > s.bufferFrames) {
+            s.periodFrames = s.bufferFrames;
         }
-        if (s.periodFrames == 0) {
-            // No IAudioClient3: assume the classic 10 ms shared engine tick.
-            s.periodFrames = static_cast<UINT32>(s.sampleRate / 100.0);
-        }
-        if (s.periodFrames == 0) s.periodFrames = s.bufferFrames;
 
         s.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!s.event) { err = "CreateEvent failed"; return false; }
@@ -166,10 +169,10 @@ bool WasapiEngine::openStream(Stream& s, EDataFlow flow, const std::wstring& dev
         UINT32 defPeriod = 0, fundPeriod = 0, minPeriod = 0, maxPeriod = 0;
         if (SUCCEEDED(c3->GetSharedModeEnginePeriod(s.format, &defPeriod, &fundPeriod,
                                                     &minPeriod, &maxPeriod))) {
-            // Ask for the fundamental period: the smallest period that does not
-            // force the resampler into a different clock domain. Going below it
-            // (minPeriod) is legal but can glitch on some drivers.
-            UINT32 want = fundPeriod > 0 ? fundPeriod : minPeriod;
+            // Prefer the shortest legal shared period. On many endpoints
+            // min == fundamental == default; when they differ, min wins ping.
+            UINT32 want = minPeriod > 0 ? minPeriod
+                         : (fundPeriod > 0 ? fundPeriod : defPeriod);
             if (want == 0) want = defPeriod;
 
             hr = c3->InitializeSharedAudioStream(flags, want, s.format, nullptr);
@@ -285,44 +288,39 @@ std::string WasapiEngine::start(const EngineConfig& cfg) {
     status_.renderChannels = render_.channels;
     status_.capturePeriodFrames = haveCapture ? capture_.periodFrames : 0;
     status_.renderPeriodFrames = render_.periodFrames;
+    status_.captureBufferFrames = haveCapture ? capture_.bufferFrames : 0;
+    status_.renderBufferFrames = render_.bufferFrames;
     status_.hasCapture = haveCapture;
     status_.captureIsLoopback = haveCapture && loopback;
     status_.lowLatencyMode = (render_.client3 != nullptr) &&
-                             (!haveCapture || capture_.client3 != nullptr);
+                             (!haveCapture || capture_.client3 != nullptr || loopback);
 
-    // Ring sizing. Two constraints, and getting either wrong produces audible
-    // crackle rather than a clean failure:
-    //
-    //  1. The ring must hold at least ONE FULL endpoint buffer, because
-    //     IAudioRenderClient::GetBuffer hands us up to bufferFrames at a time
-    //     (1056 frames on a typical 10 ms endpoint). A smaller ring makes read()
-    //     return short and zero-fill the rest, which is a hole in the audio.
-    //  2. It must absorb the mismatch between the ASIO callback cadence and the
-    //     endpoint period, plus scheduler jitter.
-    //
-    // So: two endpoint buffers, or four ASIO buffers, whichever is larger,
-    // plus one period of slack. This costs no latency - the ring is a buffer,
-    // not a delay line; only the fill level matters, and that stays low.
-    // Ring sizing. The two directions have DIFFERENT failure modes and must
-    // not share a formula:
-    //
-    //  render: the ASIO thread produces, the endpoint consumes. Too small and
-    //          the endpoint starves -> silence holes.
-    //  capture: the endpoint produces in packets of one engine period (480
-    //          frames here), the ASIO thread consumes 128 frames at a time.
-    //          Too small and the ring overflows on every packet, which drops
-    //          input and leaves the host recording nothing.
-    //
-    // Capture therefore needs several endpoint periods of headroom, not two
-    // buffers: the ASIO thread only drains it in 128-frame bites while WASAPI
-    // delivers 480 at once.
-    const size_t endpointCap = haveCapture ? capture_.bufferFrames : 0;
+    auto streamLatencyFrames = [](IAudioClient* client, double rate) -> UINT32 {
+        if (!client || rate <= 0.0) return 0;
+        REFERENCE_TIME hns = 0;
+        if (FAILED(client->GetStreamLatency(&hns)) || hns <= 0) return 0;
+        const double frames = (static_cast<double>(hns) * rate) / 10000000.0;
+        return frames > 0.0 ? static_cast<UINT32>(frames + 0.5) : 0;
+    };
+    status_.captureStreamLatencyFrames =
+        haveCapture ? streamLatencyFrames(capture_.client, capture_.sampleRate) : 0;
+    status_.renderStreamLatencyFrames =
+        streamLatencyFrames(render_.client, render_.sampleRate);
+
+    // Ring capacity is headroom only; pullInput trims capture fill to ~1 period
+    // so a large ring cannot become a delay line. Keep rings tight: one full
+    // endpoint buffer + a couple of periods + a small ASIO cushion.
+    const size_t asio = static_cast<size_t>(cfg.asioBufferFrames);
     const size_t capRing = haveCapture
-        ? endpointCap * 4 + capture_.periodFrames * 4 + 2048
-        : static_cast<size_t>(cfg.asioBufferFrames) * 8 + 2048;
-
-    const size_t renRing = static_cast<size_t>(render_.bufferFrames) * 4 +
-                           render_.periodFrames * 2 + 2048;
+        ? static_cast<size_t>(capture_.bufferFrames)
+              + static_cast<size_t>(capture_.periodFrames) * 2
+              + asio * 2
+              + 64
+        : asio * 4 + 64;
+    const size_t renRing = static_cast<size_t>(render_.bufferFrames)
+                           + static_cast<size_t>(render_.periodFrames)
+                           + asio * 2
+                           + 64;
     captureRing_.allocate(capRing, cfg.channels);
     renderRing_.allocate(renRing, cfg.channels);
 
@@ -354,22 +352,24 @@ std::string WasapiEngine::start(const EngineConfig& cfg) {
         return lastError();
     }
 
-    // Pre-roll render with exactly one period of silence, not a full buffer:
-    // enough to avoid a startup click, small enough not to add latency.
+    // Pre-roll: one engine period each way. Two capture periods used to park
+    // an extra ~10 ms in the ring on every session; one is enough for the ASIO
+    // side to have data before the first WASAPI packet arrives.
     {
-        const size_t pre = render_.periodFrames;
+        const size_t pre = render_.periodFrames > 0 ? render_.periodFrames
+                                                   : static_cast<size_t>(cfg.asioBufferFrames);
         std::vector<float> silence(pre * cfg.channels, 0.0f);
         renderRing_.write(silence.data(), pre);
+        status_.renderPrerollFrames = static_cast<UINT32>(pre);
     }
-    // Pre-roll CAPTURE as well. The ASIO thread pulls 128 frames every
-    // bufferSize/rate seconds, while the endpoint only delivers a 480-frame
-    // packet once per engine period. Without a head start the ring is empty
-    // on the first few hundred callbacks and pullInput reports an overrun for
-    // every one of them, which is what the over= counter was showing.
     if (haveCapture) {
-        const size_t pre = capture_.periodFrames * 2;
+        const size_t pre = capture_.periodFrames > 0 ? capture_.periodFrames
+                                                    : static_cast<size_t>(cfg.asioBufferFrames);
         std::vector<float> silence(pre * cfg.channels, 0.0f);
         captureRing_.write(silence.data(), pre);
+        status_.capturePrerollFrames = static_cast<UINT32>(pre);
+    } else {
+        status_.capturePrerollFrames = 0;
     }
 
 
@@ -386,6 +386,9 @@ std::string WasapiEngine::start(const EngineConfig& cfg) {
             status_.captureRate = 0.0;
             status_.captureChannels = 0;
             status_.capturePeriodFrames = 0;
+            status_.captureBufferFrames = 0;
+            status_.capturePrerollFrames = 0;
+            status_.captureStreamLatencyFrames = 0;
         }
     }
 
@@ -503,30 +506,23 @@ void WasapiEngine::serviceCapture() {
                 }
                 src = captureMapScratch_.data();
             }
-            // If the ring is full the ASIO side has stalled. Dropping the
-            // OLDEST audio is correct: keeping stale input would drift the
-            // stream further behind on every overrun. Count it so the host
-            // can see that it happened.
+            // On overrun drop newest (write truncates). The ASIO consumer trims
+            // any stale backlog in pullInput so fill level stays low. Do not
+            // read from the ring here: that races the ASIO thread (SPSC).
             if (captureResampler_.passthrough()) {
-                if (captureRing_.availableToWrite() < frames) {
-                    overruns_.fetch_add(1);
-                    float discard[512];
-                    size_t left = frames;
-                    while (left > 0) {
-                        const size_t chunk = left < 256 ? left : 256;
-                        captureRing_.read(discard, chunk);
-                        left -= chunk;
-                    }
-                }
+                if (captureRing_.availableToWrite() < frames) overruns_.fetch_add(1);
                 captureRing_.write(src, frames);
             } else {
                 const int cap = static_cast<int>(resampleScratch_.size() / cfg_.channels);
                 const int out = captureResampler_.process(src, static_cast<int>(frames),
                                                           resampleScratch_.data(), cap);
-                if (captureRing_.availableToWrite() < static_cast<size_t>(out)) {
+                if (out > 0 &&
+                    captureRing_.availableToWrite() < static_cast<size_t>(out)) {
                     overruns_.fetch_add(1);
                 }
-                captureRing_.write(resampleScratch_.data(), static_cast<size_t>(out));
+                if (out > 0) {
+                    captureRing_.write(resampleScratch_.data(), static_cast<size_t>(out));
+                }
             }
         }
         capture_.capture->ReleaseBuffer(frames);
@@ -628,7 +624,7 @@ void WasapiEngine::pump() {
     //
     // 2 ms, not 20: with a 20 ms timeout a missed event means a 20 ms gap,
     // which is exactly the stutter this driver was reported to have.
-    const DWORD kPollMs = 2;
+    const DWORD kPollMs = 1;
 
     HANDLE events[3] = { stopEvent_, capture_.event ? capture_.event : stopEvent_, render_.event };
 
@@ -666,6 +662,17 @@ void WasapiEngine::pullInput(float* const* buffers, long frames) {
             for (int c = 0; c < nch; ++c) buffers[c][f] = 0.0f;
         return;
     }
+
+    // Bound capture latency: keep at most one engine period queued beyond the
+    // block we are about to pull. Without this a large ring silently becomes a
+    // delay line after any scheduling stall.
+    const size_t period = capture_.periodFrames > 0
+                              ? static_cast<size_t>(capture_.periodFrames)
+                              : static_cast<size_t>(cfg_.asioBufferFrames);
+    const size_t target = period + static_cast<size_t>(frames);
+    const size_t avail = captureRing_.availableToRead();
+    if (avail > target) captureRing_.discard(avail - target);
+
     const size_t got = captureRing_.read(asioInScratch_.data(), static_cast<size_t>(frames));
     if (got < static_cast<size_t>(frames)) overruns_.fetch_add(1);
     for (long f = 0; f < frames; ++f)
