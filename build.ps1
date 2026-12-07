@@ -72,21 +72,11 @@ $patcher = Join-Path $here 'tools\patch-manifest.py'
 $manifest = Join-Path $src 'app.manifest'
 function Patch-Manifest([string]$pe) {
     if (-not (Test-Path $patcher) -or -not (Test-Path $manifest)) { return }
-    # Prefer a real interpreter. The WindowsApps "python.exe" stub returns
-    # non-zero without doing anything and used to abort an otherwise good build.
-    $pyCmd = $null
-    foreach ($name in @('python3.15', 'python3', 'python', 'py')) {
-        $c = Get-Command $name -ErrorAction SilentlyContinue
-        if (-not $c) { continue }
-        if ($c.Source -match '\\WindowsApps\\') { continue }
-        $pyCmd = $c
-        break
-    }
-    if (-not $pyCmd) { Write-Host "manifest patch skipped: no python"; return }
-    & $pyCmd.Source $patcher $pe $manifest
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "manifest patch skipped for $pe (exit $LASTEXITCODE)"
-    }
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
+    if (-not $py) { Write-Host "manifest patch skipped: no python"; return }
+    & $py.Source $patcher $pe $manifest
+    if ($LASTEXITCODE -ne 0) { throw "manifest patch failed for $pe" }
 }
 
 $out = Join-Path $here 'new_ASIO64.dll'

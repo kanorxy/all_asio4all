@@ -21,8 +21,9 @@ struct Settings {
     bool captureLoopback = false;
     std::wstring loopbackDeviceId;
 
-    int bufferFrames = 256;
-    // Prefer 256; do not force - let the host raise it if it needs stability.
+    int bufferFrames = 128;
+    // ASIO4ALL-style override: report min = max = preferred = bufferFrames so
+    // the host cannot pick anything else.
     bool forceBufferSize = false;
     double sampleRate = 48000.0;
 
