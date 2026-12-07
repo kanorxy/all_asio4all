@@ -76,7 +76,27 @@ void AsioDriver::getDriverName(char* name) {
 }
 
 long AsioDriver::getDriverVersion() { return kVersion; }
-void AsioDriver::getDriverError(ASIOError* err) { *err = lastError_; }
+
+void AsioDriver::getErrorMessage(char* string) {
+    if (!string) return;
+    // ASIO requires a NUL-terminated message in a 128-byte host buffer.
+    if (!lastErrorText_.empty()) {
+        std::strncpy(string, lastErrorText_.c_str(), 127);
+        string[127] = '\0';
+        return;
+    }
+    switch (lastError_) {
+    case ASE_OK:               string[0] = '\0'; break;
+    case ASE_NotPresent:       std::strncpy(string, "Not present", 127); break;
+    case ASE_HWMalfunction:    std::strncpy(string, "Hardware malfunction", 127); break;
+    case ASE_InvalidParameter: std::strncpy(string, "Invalid parameter", 127); break;
+    case ASE_InvalidMode:      std::strncpy(string, "Invalid mode", 127); break;
+    case ASE_NoClock:          std::strncpy(string, "No clock / unsupported rate", 127); break;
+    case ASE_NoMemory:         std::strncpy(string, "Out of memory", 127); break;
+    default:                   std::strncpy(string, "ASIO error", 127); break;
+    }
+    string[127] = '\0';
+}
 
 ASIOError AsioDriver::start() {
     ASIO_LOG("start() bufferSize=%ld rate=%.0f", bufferSize_, sampleRate_);
@@ -106,27 +126,12 @@ ASIOError AsioDriver::start() {
     }
     lastErrorText_.clear();
 
-    // Ask the host whether it wants ASIO 2.x time info. The SDK requires this
-    // query before using bufferSwitchTimeInfo; a host that answers 1 expects
-    // the time-info callback and will not advance its transport without it.
+    // Do NOT call asioMessage() on the host open thread (Audition deadlocks /
+    // marks the driver not working). Query time-info from the buffer thread.
+    // Also do NOT send kAsioLatenciesChanged on a fresh start - Audition
+    // answers with stop()+reopen and creates an open/close storm.
     supportsTimeInfo_ = false;
-    if (callbacks_.asioMessage) {
-        supportsTimeInfo_ =
-            callbacks_.asioMessage(kAsioSupportsTimeInfo, 0, nullptr, nullptr) != 0;
-        ASIO_LOG("host supportsTimeInfo=%d", (int)supportsTimeInfo_);
-    }
-
     samplePosition_.store(0);
-
-    // Periods / stream latency are known only after the engine opened. Tell the
-    // host to re-query getLatencies() so recording compensation is not stuck
-    // on the pre-start "bufferSize only" answer.
-    if (callbacks_.asioMessage) {
-        callbacks_.asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
-    }
-
-    // Prime the pacing clock before the thread starts, so the first deadline is
-    // not already in the past by the time the thread is scheduled.
     startTime_ = std::chrono::steady_clock::now();
 
     running_.store(true);
@@ -152,10 +157,8 @@ ASIOError AsioDriver::getChannels(long* numInputChannels, long* numOutputChannel
 }
 
 ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
-    // Compensate: ASIO block + max(engine period, WASAPI stream latency) +
-    // ring pre-roll. Period and GetStreamLatency overlap on many devices, so
-    // take the larger rather than sum them. Before start() extras are zero;
-    // kAsioLatenciesChanged after start() asks the host to refresh.
+    // Honest report: ASIO block + max(engine period, stream latency) + ring
+    // preroll. Period and GetStreamLatency overlap - take the larger.
     const auto& st = engine_.status();
     const long capEngine = static_cast<long>(
         st.capturePeriodFrames > st.captureStreamLatencyFrames
@@ -165,7 +168,6 @@ ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
             ? st.renderPeriodFrames : st.renderStreamLatencyFrames);
     long inExtra = capEngine + static_cast<long>(st.capturePrerollFrames);
     long outExtra = renEngine + static_cast<long>(st.renderPrerollFrames);
-    // Loopback still sits one extra period behind a plain mic on typical stacks.
     if (st.captureIsLoopback && capEngine > 0) inExtra += capEngine;
     *inputLatency = bufferSize_ + inExtra;
     *outputLatency = bufferSize_ + outExtra;
@@ -228,8 +230,13 @@ ASIOError AsioDriver::setSampleRate(ASIOSampleRate sampleRate) {
 }
 
 ASIOError AsioDriver::getClockSources(ASIOClockSource* clocks, long* numSources) {
-    if (clocks == nullptr) { *numSources = 1; return ASE_OK; }
-    if (*numSources < 1) return ASE_InvalidParameter;
+    if (numSources == nullptr) return ASE_InvalidParameter;
+    // Audition may pass clocks != nullptr with *numSources still 0 when it
+    // only wants the count. Treat that like a null-clocks probe.
+    if (clocks == nullptr || *numSources < 1) {
+        *numSources = 1;
+        return ASE_OK;
+    }
     clocks[0].index = 0;
     clocks[0].associatedChannel = -1;
     clocks[0].associatedGroup = -1;
@@ -383,6 +390,13 @@ void AsioDriver::bufferThread() {
     // loop starts by trying to catch up.
     auto next = std::chrono::steady_clock::now();
     long index = 0;
+
+    // Time-info query belongs here, not inside start() on the host thread.
+    if (callbacks_.asioMessage) {
+        supportsTimeInfo_ =
+            callbacks_.asioMessage(kAsioSupportsTimeInfo, 0, nullptr, nullptr) != 0;
+        ASIO_LOG("host supportsTimeInfo=%d", (int)supportsTimeInfo_);
+    }
 
     while (running_.load(std::memory_order_acquire)) {
         if (resetRequested_.exchange(false)) {
