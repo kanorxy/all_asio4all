@@ -49,6 +49,9 @@ Settings Settings::load() {
 
     s.forceBufferSize = readDword(key, L"ForceBufferSize", 0) != 0;
 
+    const DWORD offsetMs = readDword(key, L"RecordOffsetMs", 0);
+    if (offsetMs <= 500) s.recordOffsetMs = static_cast<int>(offsetMs);
+
     RegCloseKey(key);
     return s;
 }
@@ -86,6 +89,10 @@ void Settings::save() const {
     const DWORD force = forceBufferSize ? 1u : 0u;
     RegSetValueExW(key, L"ForceBufferSize", 0, REG_DWORD,
                    reinterpret_cast<const BYTE*>(&force), sizeof(force));
+
+    const DWORD offsetMs = static_cast<DWORD>(recordOffsetMs);
+    RegSetValueExW(key, L"RecordOffsetMs", 0, REG_DWORD,
+                   reinterpret_cast<const BYTE*>(&offsetMs), sizeof(offsetMs));
 
     RegCloseKey(key);
 }

@@ -27,6 +27,13 @@ struct Settings {
     bool forceBufferSize = false;
     double sampleRate = 48000.0;
 
+    // Extra recording latency reported to the host, in milliseconds (0..500).
+    // Hosts subtract the latency we report from where they place recorded
+    // audio, so raising this pulls the recording earlier on the timeline and
+    // saves nudging it by hand in the editor. Reported value only: the audio
+    // path itself is untouched.
+    int recordOffsetMs = 0;
+
     static Settings load();
     void save() const;
 };

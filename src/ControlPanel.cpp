@@ -36,9 +36,11 @@ enum : int {
     kIdSoundCpl = 106,
     kIdLoopback = 107,
     kIdLoopbackDevice = 108,
+    kIdOffset = 109,
     kIdRenderInfo = 201,
     kIdCaptureInfo = 202,
     kIdLatencyInfo = 203,
+    kIdOffsetInfo = 204,
 };
 
 const int kBufferSizes[] = {32, 64, 128, 256, 512, 1024, 2048};
@@ -115,6 +117,7 @@ struct PanelState {
     bool cancelHover = false;
     bool soundHover = false;
     bool captionCloseHover = false;
+    int offsetMs = 0;   // recording offset slider, 0..500 ms
     Palette pal = kLight;
     HBRUSH bgBrush = nullptr;   // panel surface brush for WM_CTLCOLOR*
 };
@@ -313,6 +316,22 @@ void refreshInfo(PanelState* s) {
                   L"ASIO buffer: %d samples = %d.%d ms at %d Hz, plus the Windows engine period.",
                   frames, tenthsMs / 10, tenthsMs % 10, rate);
     SetWindowTextW(item(h, kIdLatencyInfo), buf);
+
+    // Recording offset line: what the slider adds to the reported input
+    // latency, in milliseconds and in frames at the selected rate.
+    const int offsetMs = s->offsetMs;
+    const long offsetFrames = static_cast<long>(
+        (static_cast<long long>(offsetMs) * rate) / 1000LL);
+    wchar_t off[256];
+    if (offsetMs <= 0) {
+        std::swprintf(off, 256,
+                      L"Recording offset: off. Raise the slider if the recording still lands late.");
+    } else {
+        std::swprintf(off, 256,
+                      L"Recording offset: %d ms (%ld samples). Reported to the host as extra input latency.",
+                      offsetMs, offsetFrames);
+    }
+    SetWindowTextW(item(h, kIdOffsetInfo), off);
 }
 
 // Loopback only makes sense against an output endpoint, so the input device
@@ -345,6 +364,7 @@ void accept(PanelState* s) {
     s->settings.sampleRate = static_cast<double>(selectedRate(h));
     s->settings.forceBufferSize =
         SendMessageW(item(h, kIdForceBuffer), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    s->settings.recordOffsetMs = s->offsetMs;
     s->settings.save();
     s->accepted = true;
 }
@@ -663,6 +683,16 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return TRUE;
         }
         break;
+    }
+
+    case WM_HSCROLL: {
+        // Recording offset slider: live value in the label, saved on OK.
+        if (!s) break;
+        if ((HWND)lParam == item(hwnd, kIdOffset)) {
+            s->offsetMs = (int)SendMessageW(item(hwnd, kIdOffset), TBM_GETPOS, 0, 0);
+            refreshInfo(s);
+        }
+        return 0;
     }
 
     case WM_COMMAND: {
@@ -1480,7 +1510,7 @@ bool showControlPanel(HWND owner) {
 
     // Window size: plain client size (the custom title bar lives inside the
     // client area now; the 40 px strip was added to the height).
-    RECT rc = {0, 0, 560, 498 + kCaptionH};
+    RECT rc = {0, 0, 560, 572 + kCaptionH};
     const int ww = rc.right - rc.left;
     const int wh = rc.bottom - rc.top;
 
@@ -1508,6 +1538,7 @@ bool showControlPanel(HWND owner) {
     // rounded corners. The palette is decided BEFORE the window shows so
     // the first paint is already right.
     state.pal = ui::systemDark() ? kDark : kLight;
+    state.offsetMs = state.settings.recordOffsetMs;
     comboLog(L"panel: systemDark=%d pal.bg=%06X comctl32=%p",
              (int)state.pal.dark, (unsigned)state.pal.bg,
              (void*)GetModuleHandleW(L"comctl32.dll"));
@@ -1550,18 +1581,32 @@ bool showControlPanel(HWND owner) {
                 WS_TABSTOP | BS_AUTOCHECKBOX, m, 320 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
     makeControl(s, L"STATIC", L"", SS_LEFT, m, 350 + kCaptionH, fullW, 22, kIdLatencyInfo);
 
+    // Recording offset: a slider, because the amount is a feel-and-listen
+    // number, not a value anyone wants to type. 0..500 ms, 5 ms steps.
+    makeControl(s, L"STATIC", L"Recording offset", SS_LEFT, m, 382 + kCaptionH, 200, 20, 0);
+    HWND slider = makeControl(s, L"msctls_trackbar32", L"",
+                              WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+                              m, 404 + kCaptionH, fullW, 32, kIdOffset);
+    if (slider) {
+        SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 500));
+        SendMessageW(slider, TBM_SETTICFREQ, 50, 0);
+        SendMessageW(slider, TBM_SETPAGESIZE, 0, 25);
+        SendMessageW(slider, TBM_SETPOS, TRUE, state.settings.recordOffsetMs);
+    }
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 440 + kCaptionH, fullW, 22, kIdOffsetInfo);
+
     // Footer note.
     makeControl(s, L"STATIC",
                 L"Applied when the host restarts the driver. Hosts that support it are "
                 L"asked to restart automatically after OK.",
-                SS_LEFT, m, 396 + kCaptionH, fullW, 34, 0);
+                SS_LEFT, m, 470 + kCaptionH, fullW, 34, 0);
 
     // Button row: owner-drawn accent OK, secondary Cancel, plain sound button.
-    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 440 + kCaptionH, 184, 32, kIdSoundCpl);
+    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 514 + kCaptionH, 184, 32, kIdSoundCpl);
     SetWindowTextW(item(state.hwnd, kIdSoundCpl), L"Windows sound settings...");
-    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 440 + kCaptionH, 92,
+    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 514 + kCaptionH, 92,
                 32, kIdOkBtn);
-    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 440 + kCaptionH, 88,
+    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 514 + kCaptionH, 88,
                 32, kIdCancelBtn);
 
     fillDeviceCombo(item(state.hwnd, kIdRender), state.renderDevices,

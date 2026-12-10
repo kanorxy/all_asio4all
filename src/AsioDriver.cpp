@@ -150,6 +150,17 @@ ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
     const long renPeriod = static_cast<long>(st.renderPeriodFrames);
     *inputLatency = bufferSize_ + capPeriod;
     *outputLatency = bufferSize_ + renPeriod;
+
+    // Manual recording offset from the control panel. Hosts subtract the
+    // latency we report from where they place recorded audio, so adding it
+    // here pulls the take earlier on the timeline and saves nudging it by
+    // hand in the editor. Reported value only: the audio path is untouched.
+    const Settings offsetSettings = Settings::load();
+    if (offsetSettings.recordOffsetMs > 0) {
+        *inputLatency += static_cast<long>(
+            (static_cast<long long>(offsetSettings.recordOffsetMs) *
+             static_cast<long long>(sampleRate_)) / 1000LL);
+    }
     return ASE_OK;
 }
 
