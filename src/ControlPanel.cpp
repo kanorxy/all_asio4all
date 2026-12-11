@@ -380,15 +380,18 @@ struct Section {
     const wchar_t* title;
 };
 
-// Layout: leave air under each section title and between a hairline and the
-// next title. title→content ≈ 38 px (was 30: the first control sat too close
-// under its header), sep→next title ≈ 20 px (was 28: the gap before the next
-// header read as a hole). Section titles move up 8 px, first controls move
-// down 8 px, so the content rows keep their old y and the panel keeps its height.
+// Vertical rhythm, top-to-top. Header text to its first control 26 px (visual
+// gap ~10 with a 16 px font); a combo row to the text under it 38; text to
+// text 32; checkbox to the next row 34. A hairline keeps 12 px above and 10 px
+// below, so it never touches a glyph: Output info ends 108 -> line 120 ->
+// Input header 130; Input info ends 282 -> line 294 -> Buffer header 304;
+// Buffer latency ends 414 -> line 426 -> Recording offset 436. The line used to
+// be drawn at a fixed y that cut through the Input info text, which is what
+// made that section look cramped.
 const Section kSections[] = {
-    { 24,  108, L"Output" },
-    { 136, 290, L"Input" },
-    { 318, 430, L"Buffer and sample rate" },
+    { 24,  120, L"Output" },
+    { 130, 294, L"Input" },
+    { 304, 426, L"Buffer and sample rate" },
 };
 
 // Filled rounded rectangle (the Windows 11 button shape: 4 px corners).
@@ -1573,46 +1576,46 @@ bool showControlPanel(HWND owner) {
     // the strip (the old white gap was the old caption; now the strip is
     // drawn over them unless we move them).
     const DWORD combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
-    // Output section (title at 16 → content starts ~62).
-    makeControl(s, L"COMBOBOX", L"", combo, m, 62 + kCaptionH, fullW, 300, kIdRender);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 90 + kCaptionH, fullW, 20,
+    // Output section (header 24 → combo 50, info 88).
+    makeControl(s, L"COMBOBOX", L"", combo, m, 50 + kCaptionH, fullW, 300, kIdRender);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 88 + kCaptionH, fullW, 20,
                 kIdRenderInfo);
 
-    // Input section (title at 136 → content starts ~182).
+    // Input section (header 130 → checkbox 156, mic 190, loopback 228, info 266).
     makeControl(s, L"BUTTON", L"Record what is playing (loopback) instead of a microphone",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m, 182 + kCaptionH, fullW - 8, 22, kIdLoopback);
-    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 206 + kCaptionH, 96, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 202 + kCaptionH, fullW - 100, 300, kIdCapture);
-    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 238 + kCaptionH, 96, 20, 0);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 156 + kCaptionH, fullW - 8, 22, kIdLoopback);
+    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 190 + kCaptionH, 112, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 114, 186 + kCaptionH, fullW - 114, 300, kIdCapture);
+    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 228 + kCaptionH, 112, 20, 0);
     // Info line under the input pickers. It describes BOTH states (micro
     // or loopback device), so it gets the full width and a taller box:
     // long device names ellipsized instead of overwriting the row below.
-    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 234 + kCaptionH, fullW - 100, 300, kIdLoopbackDevice);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 266 + kCaptionH, fullW, 24,
+    makeControl(s, L"COMBOBOX", L"", combo, m + 114, 224 + kCaptionH, fullW - 114, 300, kIdLoopbackDevice);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 262 + kCaptionH, fullW, 20,
                 kIdCaptureInfo);
 
-    // Buffer section (title at 318 → content starts ~364).
-    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 364 + kCaptionH, 92, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 360 + kCaptionH, 132, 300, kIdBuffer);
-    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 364 + kCaptionH, 92, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 360 + kCaptionH, 132, 300, kIdRate);
+    // Buffer section (header 304 → row 330, force 362, latency 386).
+    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 330 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 326 + kCaptionH, 132, 300, kIdBuffer);
+    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 330 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 326 + kCaptionH, 132, 300, kIdRate);
     makeControl(s, L"BUTTON", L"Force this buffer size (ignore the host's choice)",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m, 388 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
-    makeControl(s, L"STATIC", L"", SS_LEFT, m, 414 + kCaptionH, fullW, 22, kIdLatencyInfo);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 362 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 386 + kCaptionH, fullW, 22, kIdLatencyInfo);
 
     // Recording offset: a slider, because the amount is a feel-and-listen
     // number, not a value anyone wants to type. 0..500 ms, 5 ms steps.
-    makeControl(s, L"STATIC", L"Recording offset", SS_LEFT, m, 444 + kCaptionH, 200, 20, 0);
+    makeControl(s, L"STATIC", L"Recording offset", SS_LEFT, m, 436 + kCaptionH, 200, 20, 0);
     HWND slider = makeControl(s, L"msctls_trackbar32", L"",
                               WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
-                              m, 466 + kCaptionH, fullW, 32, kIdOffset);
+                              m, 458 + kCaptionH, fullW, 32, kIdOffset);
     if (slider) {
         SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 500));
         SendMessageW(slider, TBM_SETTICFREQ, 50, 0);
         SendMessageW(slider, TBM_SETPAGESIZE, 0, 25);
         SendMessageW(slider, TBM_SETPOS, TRUE, state.settings.recordOffsetMs);
     }
-    makeControl(s, L"STATIC", L"", SS_LEFT, m, 500 + kCaptionH, fullW, 22, kIdOffsetInfo);
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 496 + kCaptionH, fullW, 22, kIdOffsetInfo);
 
     // Footer note.
     makeControl(s, L"STATIC",
