@@ -134,12 +134,16 @@ struct ASIOCallbacks {
                                       ASIOBool directProcess);
 };
 
+// Pure COM interface: no virtual destructor. A dtor slot would shift the
+// vtable relative to the Steinberg SDK that MSVC hosts (Audition) compile
+// against, and the probe then fails as "(Not working)".
 class IASIO : public IUnknown {
 public:
     virtual ASIOBool init(void* sysHandle) = 0;
     virtual void getDriverName(char* name) = 0;
     virtual long getDriverVersion() = 0;
-    virtual void getDriverError(ASIOError* err) = 0;
+    // Steinberg name/signature: char buffer, not an ASIOError*.
+    virtual void getErrorMessage(char* string) = 0;
     virtual ASIOError start() = 0;
     virtual ASIOError stop() = 0;
     virtual ASIOError getChannels(long* numInputChannels, long* numOutputChannels) = 0;
@@ -159,5 +163,4 @@ public:
     virtual ASIOError controlPanel() = 0;
     virtual ASIOError future(long selector, void* opt) = 0;
     virtual ASIOError outputReady() = 0;
-    virtual ~IASIO() {}
 };

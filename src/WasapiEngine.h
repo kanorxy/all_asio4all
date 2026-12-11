@@ -59,6 +59,12 @@ struct EngineStatus {
     int renderChannels = 0;
     UINT32 capturePeriodFrames = 0;
     UINT32 renderPeriodFrames = 0;
+    UINT32 captureBufferFrames = 0;
+    UINT32 renderBufferFrames = 0;
+    UINT32 capturePrerollFrames = 0;
+    UINT32 renderPrerollFrames = 0;
+    UINT32 captureStreamLatencyFrames = 0;
+    UINT32 renderStreamLatencyFrames = 0;
     bool hasCapture = false;       // false = output-only mode
     bool captureIsLoopback = false; // inputs carry what the output is playing
     bool lowLatencyMode = false;   // IAudioClient3 path succeeded
