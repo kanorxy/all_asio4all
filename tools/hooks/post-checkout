@@ -1,0 +1,43 @@
+#!/bin/sh
+# post-checkout - rebuild and install new_ASIO after a branch switch.
+#
+# Git calls this with three args: $1 = previous HEAD, $2 = new HEAD,
+# $3 = 1 for a branch checkout, 0 when only files were restored
+# (git checkout -- path). Only the branch case should rebuild: a file
+# checkout happens constantly and must stay instant.
+#
+# The build runs detached so the checkout itself returns immediately, and
+# the result lands in build-hook.log next to the repo. Set ASIO_NO_HOOK=1
+# to skip it (e.g. while bisecting or scripting a loop of checkouts).
+
+[ "$3" = "1" ] || exit 0
+[ "$1" = "$2" ] && exit 0
+[ -n "$ASIO_NO_HOOK" ] && exit 0
+
+repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+log="$repo/build-hook.log"
+
+# pwsh 7 first: Windows PowerShell 5.1 cannot resolve Get-FileHash in this
+# environment, and build.ps1 needs it.
+if command -v pwsh >/dev/null 2>&1; then
+    shell=pwsh
+else
+    shell=powershell
+fi
+
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+{
+    echo "=== $(date '+%Y-%m-%d %H:%M:%S') checkout -> $branch ($2) ==="
+} >>"$log"
+
+# -NoInstall keeps the hook from touching Program Files: installing needs
+# admin, and a hook cannot answer a UAC prompt. The DLL is built and left in
+# the repo root; run build.ps1 without -NoInstall from an elevated shell to
+# install it.
+(
+    cd "$repo" || exit 0
+    "$shell" -NoProfile -ExecutionPolicy Bypass -File "$repo/build.ps1" -NoInstall >>"$log" 2>&1
+    echo "exit=$?" >>"$log"
+) >/dev/null 2>&1 &
+
+exit 0

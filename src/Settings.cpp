@@ -49,6 +49,14 @@ Settings Settings::load() {
 
     s.forceBufferSize = readDword(key, L"ForceBufferSize", 0) != 0;
 
+    // Signed on purpose: the offset runs both ways. Stored as a DWORD, so a
+    // negative value comes back as its two's-complement bit pattern and has to
+    // be reinterpreted here. The old range check (<= 500) silently dropped
+    // every negative value, which made the lower half of the slider do nothing.
+    const DWORD offsetRaw = readDword(key, L"RecordOffsetMs", 0);
+    const int offsetMs = static_cast<int>(offsetRaw);
+    if (offsetMs >= -100 && offsetMs <= 100) s.recordOffsetMs = offsetMs;
+
     RegCloseKey(key);
     return s;
 }
@@ -86,6 +94,10 @@ void Settings::save() const {
     const DWORD force = forceBufferSize ? 1u : 0u;
     RegSetValueExW(key, L"ForceBufferSize", 0, REG_DWORD,
                    reinterpret_cast<const BYTE*>(&force), sizeof(force));
+
+    const DWORD offsetMs = static_cast<DWORD>(recordOffsetMs);
+    RegSetValueExW(key, L"RecordOffsetMs", 0, REG_DWORD,
+                   reinterpret_cast<const BYTE*>(&offsetMs), sizeof(offsetMs));
 
     RegCloseKey(key);
 }

@@ -70,11 +70,26 @@ Write-Host "compiler: $($cc.Path)"
 # payload inside the finished binary after linking.
 $patcher = Join-Path $here 'tools\patch-manifest.py'
 $manifest = Join-Path $src 'app.manifest'
+function Test-Python([string]$exe) {
+    # Being on PATH is not proof that python works: the Microsoft Store stub
+    # answers --version with exit 9009, and the old code then treated that as a
+    # failed patch and killed the whole build.
+    try {
+        $null = & $exe --version 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
 function Patch-Manifest([string]$pe) {
     if (-not (Test-Path $patcher) -or -not (Test-Path $manifest)) { return }
     $py = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
-    if (-not $py) { Write-Host "manifest patch skipped: no python"; return }
+    if (-not $py -or -not (Test-Python $py.Source)) {
+        $py = Get-Command py -ErrorAction SilentlyContinue
+    }
+    if (-not $py -or -not (Test-Python $py.Source)) {
+        Write-Host "manifest patch skipped: no working python"
+        return
+    }
     & $py.Source $patcher $pe $manifest
     if ($LASTEXITCODE -ne 0) { throw "manifest patch failed for $pe" }
 }

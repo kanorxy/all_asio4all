@@ -36,9 +36,11 @@ enum : int {
     kIdSoundCpl = 106,
     kIdLoopback = 107,
     kIdLoopbackDevice = 108,
+    kIdOffset = 109,
     kIdRenderInfo = 201,
     kIdCaptureInfo = 202,
     kIdLatencyInfo = 203,
+    kIdOffsetInfo = 204,
 };
 
 const int kBufferSizes[] = {32, 64, 128, 256, 512, 1024, 2048};
@@ -115,12 +117,17 @@ struct PanelState {
     bool cancelHover = false;
     bool soundHover = false;
     bool captionCloseHover = false;
+    int offsetMs = 0;   // recording offset slider, -100..+100 ms in 5 ms steps
     Palette pal = kLight;
     HBRUSH bgBrush = nullptr;   // panel surface brush for WM_CTLCOLOR*
 };
 
 // Custom title bar: strip height and the close-button square.
 constexpr int kCaptionH = 40;
+// Recording offset slider: signed range, so the trackbar works in 0..2*center
+// positions and the center is the zero point. 5 ms steps, 100 ms each way.
+constexpr int kOffsetCenter = 100;
+constexpr int kOffsetStep = 5;
 constexpr COLORREF kCaptionBgDark = RGB(0x18, 0x18, 0x18);
 constexpr COLORREF kCaptionBgLight = RGB(0xF3, 0xF3, 0xF3);
 // Close X hit rect (46x28) sits at the right end of the strip.
@@ -311,6 +318,36 @@ void refreshInfo(PanelState* s) {
                   L"ASIO buffer: %d samples = %d.%d ms at %d Hz. Shared Windows period adds ~3-10 ms/side.",
                   frames, tenthsMs / 10, tenthsMs % 10, rate);
     SetWindowTextW(item(h, kIdLatencyInfo), buf);
+
+    // Two lines, two jobs. The line above owns the real latency budget; this
+    // one owns only what the slider adds to the number the host is told. They
+    // drifted into explaining latency twice in different words after the main
+    // merge, so keep the split: no second latency lecture here. The audio path
+    // is never touched, only the reported value. The offset is signed, so the
+    // text has to name the direction: positive pulls the take earlier, negative
+    // pushes it later.
+    // Keep every variant under ~74 characters: the label is one 512 px line and
+    // SS_ENDELLIPSIS eats anything longer, which silently dropped the clamp note.
+    const int offsetMs = s->offsetMs;
+    const long offsetFrames = static_cast<long>(
+        (static_cast<long long>(offsetMs) * rate) / 1000LL);
+    wchar_t off[256];
+    if (offsetMs == 0) {
+        std::swprintf(off, 256,
+                      L"Recording offset: off. Move the slider either way to calibrate.");
+    } else if (offsetMs > 0) {
+        std::swprintf(off, 256,
+                      L"Recording offset: +%d ms (%ld samples). Takes land earlier.",
+                      offsetMs, offsetFrames);
+    } else {
+        // A negative offset can only give back latency that actually exists, and
+        // the driver clamps the reported value at zero. Say so in the few
+        // characters available instead of promising a shift the host never sees.
+        std::swprintf(off, 256,
+                      L"Recording offset: %d ms (%ld samples). Takes land later, clamped at 0.",
+                      offsetMs, offsetFrames);
+    }
+    SetWindowTextW(item(h, kIdOffsetInfo), off);
 }
 
 // Loopback only makes sense against an output endpoint, so the input device
@@ -343,6 +380,7 @@ void accept(PanelState* s) {
     s->settings.sampleRate = static_cast<double>(selectedRate(h));
     s->settings.forceBufferSize =
         SendMessageW(item(h, kIdForceBuffer), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    s->settings.recordOffsetMs = s->offsetMs;
     s->settings.save();
     s->accepted = true;
 }
@@ -357,10 +395,18 @@ struct Section {
     const wchar_t* title;
 };
 
+// Vertical rhythm, top-to-top. Header text to its first control 26 px (visual
+// gap ~10 with a 16 px font); a combo row to the text under it 38; text to
+// text 32; checkbox to the next row 34. A hairline keeps 12 px above and 10 px
+// below, so it never touches a glyph: Output info ends 108 -> line 120 ->
+// Input header 130; Input info ends 282 -> line 294 -> Buffer header 304;
+// Buffer latency ends 414 -> line 426 -> Recording offset 436. The line used to
+// be drawn at a fixed y that cut through the Input info text, which is what
+// made that section look cramped.
 const Section kSections[] = {
-    { 16, 96,  L"Output" },
-    { 112, 248, L"Input" },
-    { 264, 376, L"Buffer and sample rate" },
+    { 24,  120, L"Output" },
+    { 130, 294, L"Input" },
+    { 304, 426, L"Buffer and sample rate" },
 };
 
 // Filled rounded rectangle (the Windows 11 button shape: 4 px corners).
@@ -497,6 +543,20 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HGDIOBJ oldPen = SelectObject(dc, pen);
             MoveToEx(dc, 24, sec.sepY + kCaptionH, nullptr);
             LineTo(dc, client.right - 24, sec.sepY + kCaptionH);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
+        }
+
+        // WS_POPUP has no non-client frame - draw a 1 px border that matches
+        // Win11 DWM rounded corners (radius 8, same as DWMWCP_ROUND).
+        {
+            const COLORREF border = s->pal.dark ? RGB(0x5A, 0x5A, 0x5A)
+                                               : RGB(0xB4, 0xB4, 0xB4);
+            HPEN pen = CreatePen(PS_SOLID, 1, border);
+            HGDIOBJ oldPen = SelectObject(dc, pen);
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            RoundRect(dc, 0, 0, client.right, client.bottom, 16, 16);
+            SelectObject(dc, oldBrush);
             SelectObject(dc, oldPen);
             DeleteObject(pen);
         }
@@ -661,6 +721,20 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return TRUE;
         }
         break;
+    }
+
+    case WM_HSCROLL: {
+        // Recording offset slider: live value in the label, saved on OK.
+        // The trackbar position is unsigned (0..2*kOffsetCenter); the setting
+        // is signed, so the center is subtracted here and added when the
+        // position is restored.
+        if (!s) break;
+        if ((HWND)lParam == item(hwnd, kIdOffset)) {
+            const int pos = (int)SendMessageW(item(hwnd, kIdOffset), TBM_GETPOS, 0, 0);
+            s->offsetMs = pos - kOffsetCenter;
+            refreshInfo(s);
+        }
+        return 0;
     }
 
     case WM_COMMAND: {
@@ -1011,11 +1085,7 @@ LRESULT CALLBACK comboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     HPEN pen = CreatePen(PS_SOLID, 1, st.border);
     HGDIOBJ oldPen = SelectObject(dc, pen);
     HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    MoveToEx(dc, 0, 0, nullptr);
-    LineTo(dc, rc.right, 0);
-    LineTo(dc, rc.right, rc.bottom - 1);
-    LineTo(dc, 0, rc.bottom - 1);
-    LineTo(dc, 0, 0);
+    RoundRect(dc, 0, 0, rc.right, rc.bottom, 16, 16);
     SelectObject(dc, oldBrush);
     SelectObject(dc, oldPen);
     DeleteObject(pen);
@@ -1271,6 +1341,8 @@ void ShowDropPopup(HWND combo) {
         comboLog(L"ShowDropPopup: created hwnd=%p at (%d,%d) %dx%d items=%zu",
                  (void*)g_dropPopup, cr.left, cr.bottom, w, h,
                  g_drop.items.size());
+        // Same Win11 rounded corners + border colour as the settings panel.
+        ui::apply(g_dropPopup);
         RedrawWindow(g_dropPopup, nullptr, nullptr,
                      RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE);
         ShowWindow(g_dropPopup, SW_SHOWNOACTIVATE);
@@ -1477,8 +1549,9 @@ bool showControlPanel(HWND owner) {
     if (!owner) owner = GetActiveWindow();
 
     // Window size: plain client size (the custom title bar lives inside the
-    // client area now; the 40 px strip was added to the height).
-    RECT rc = {0, 0, 560, 498 + kCaptionH};
+    // client area now; the 40 px strip was added to the height). Extra height
+    // covers the looser section spacing under Output / Input / Buffer titles.
+    RECT rc = {0, 0, 560, 632 + kCaptionH};
     const int ww = rc.right - rc.left;
     const int wh = rc.bottom - rc.top;
 
@@ -1506,6 +1579,7 @@ bool showControlPanel(HWND owner) {
     // rounded corners. The palette is decided BEFORE the window shows so
     // the first paint is already right.
     state.pal = ui::systemDark() ? kDark : kLight;
+    state.offsetMs = state.settings.recordOffsetMs;
     comboLog(L"panel: systemDark=%d pal.bg=%06X comctl32=%p",
              (int)state.pal.dark, (unsigned)state.pal.bg,
              (void*)GetModuleHandleW(L"comctl32.dll"));
@@ -1521,45 +1595,67 @@ bool showControlPanel(HWND owner) {
     // the strip (the old white gap was the old caption; now the strip is
     // drawn over them unless we move them).
     const DWORD combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST;
-    // Output section.
-    makeControl(s, L"COMBOBOX", L"", combo, m, 38 + kCaptionH, fullW, 300, kIdRender);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 66 + kCaptionH, fullW, 20,
+    // Output section (header 24 → combo 50, info 88).
+    makeControl(s, L"COMBOBOX", L"", combo, m, 50 + kCaptionH, fullW, 300, kIdRender);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 88 + kCaptionH, fullW, 20,
                 kIdRenderInfo);
 
-    // Input section.
+    // Input section (header 130 → checkbox 156, mic 190, loopback 228, info 266).
     makeControl(s, L"BUTTON", L"Record what is playing (loopback) instead of a microphone",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m, 130 + kCaptionH, fullW - 8, 22, kIdLoopback);
-    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 162 + kCaptionH, 96, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 158 + kCaptionH, fullW - 100, 300, kIdCapture);
-    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 194 + kCaptionH, 96, 20, 0);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 156 + kCaptionH, fullW - 8, 22, kIdLoopback);
+    makeControl(s, L"STATIC", L"Microphone", SS_LEFT, m, 190 + kCaptionH, 112, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 114, 186 + kCaptionH, fullW - 114, 300, kIdCapture);
+    makeControl(s, L"STATIC", L"Loopback source", SS_LEFT, m, 228 + kCaptionH, 112, 20, 0);
     // Info line under the input pickers. It describes BOTH states (micro
     // or loopback device), so it gets the full width and a taller box:
     // long device names ellipsized instead of overwriting the row below.
-    makeControl(s, L"COMBOBOX", L"", combo, m + 100, 190 + kCaptionH, fullW - 100, 300, kIdLoopbackDevice);
-    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 222 + kCaptionH, fullW, 24,
+    makeControl(s, L"COMBOBOX", L"", combo, m + 114, 224 + kCaptionH, fullW - 114, 300, kIdLoopbackDevice);
+    makeControl(s, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, m, 262 + kCaptionH, fullW, 20,
                 kIdCaptureInfo);
 
-    // Buffer section.
-    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 288 + kCaptionH, 92, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 284 + kCaptionH, 132, 300, kIdBuffer);
-    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 288 + kCaptionH, 92, 20, 0);
-    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 284 + kCaptionH, 132, 300, kIdRate);
+    // Buffer section (header 304 → row 330, force 362, latency 386).
+    makeControl(s, L"STATIC", L"Buffer size", SS_LEFT, m, 330 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 96, 326 + kCaptionH, 132, 300, kIdBuffer);
+    makeControl(s, L"STATIC", L"Sample rate", SS_LEFT, m + 254, 330 + kCaptionH, 92, 20, 0);
+    makeControl(s, L"COMBOBOX", L"", combo, m + 350, 326 + kCaptionH, 132, 300, kIdRate);
     makeControl(s, L"BUTTON", L"Force this buffer size (ignore the host's choice)",
-                WS_TABSTOP | BS_AUTOCHECKBOX, m, 320 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
-    makeControl(s, L"STATIC", L"", SS_LEFT, m, 350 + kCaptionH, fullW, 22, kIdLatencyInfo);
+                WS_TABSTOP | BS_AUTOCHECKBOX, m, 362 + kCaptionH, fullW - 8, 22, kIdForceBuffer);
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 386 + kCaptionH, fullW, 22, kIdLatencyInfo);
+
+    // Recording offset: a slider, because the amount is a feel-and-listen
+    // number, not a value anyone wants to type. Signed, -100..+100 ms in 5 ms
+    // steps, with zero in the middle: the offset a take needs follows the
+    // buffer size, so it has to be reachable in both directions from one
+    // resting point. The trackbar works in unsigned positions, so the range is
+    // 0..200 and kOffsetCenter is subtracted on the way in and added on the way
+    // out (see the WM_HSCROLL handler and refreshInfo).
+    makeControl(s, L"STATIC", L"Recording offset", SS_LEFT, m, 436 + kCaptionH, 200, 20, 0);
+    HWND slider = makeControl(s, L"msctls_trackbar32", L"",
+                              WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS | TBS_BOTH,
+                              m, 458 + kCaptionH, fullW, 32, kIdOffset);
+    if (slider) {
+        SendMessageW(slider, TBM_SETRANGE, TRUE,
+                     MAKELPARAM(0, 2 * kOffsetCenter));
+        SendMessageW(slider, TBM_SETTICFREQ, kOffsetStep, 0);
+        SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
+        SendMessageW(slider, TBM_SETLINESIZE, 0, kOffsetStep);
+        SendMessageW(slider, TBM_SETPOS, TRUE,
+                     state.settings.recordOffsetMs + kOffsetCenter);
+    }
+    makeControl(s, L"STATIC", L"", SS_LEFT, m, 496 + kCaptionH, fullW, 22, kIdOffsetInfo);
 
     // Footer note.
     makeControl(s, L"STATIC",
                 L"Applied when the host restarts the driver. Hosts that support it are "
                 L"asked to restart automatically after OK.",
-                SS_LEFT, m, 396 + kCaptionH, fullW, 34, 0);
+                SS_LEFT, m, 528 + kCaptionH, fullW, 34, 0);
 
     // Button row: owner-drawn accent OK, secondary Cancel, plain sound button.
-    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 440 + kCaptionH, 184, 32, kIdSoundCpl);
+    makeControl(s, L"BUTTON", L"", BS_OWNERDRAW, m, 576 + kCaptionH, 184, 32, kIdSoundCpl);
     SetWindowTextW(item(state.hwnd, kIdSoundCpl), L"Windows sound settings...");
-    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 440 + kCaptionH, 92,
+    makeControl(s, L"BUTTON", L"OK", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 186, 576 + kCaptionH, 92,
                 32, kIdOkBtn);
-    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 440 + kCaptionH, 88,
+    makeControl(s, L"BUTTON", L"Cancel", WS_TABSTOP | BS_OWNERDRAW, 560 - m - 88, 576 + kCaptionH, 88,
                 32, kIdCancelBtn);
 
     fillDeviceCombo(item(state.hwnd, kIdRender), state.renderDevices,
