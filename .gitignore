@@ -1,14 +1,33 @@
-# build artifacts
+# ---- build artifacts -------------------------------------------------------
 *.o
 *.obj
 *.exe.bak
+*.pdb
+*.ilk
+*.exp
+*.lib
+obj/
+_build/
 
-# debug dumps
+# ---- debug dumps -----------------------------------------------------------
 rsrc*.bin
 probe*
+*.log
 
-# built tools (rebuild from .cpp)
+# ---- built tools (rebuild from .cpp) --------------------------------------
 tools/*.exe
 
-# debug logs
-*.log
+# ---- root binaries ---------------------------------------------------------
+# Everything the build drops in the repo root is output, EXCEPT the two
+# binaries that ship in the repo on purpose (README links to them).
+/*.exe
+!/new_ASIO_tray.exe
+/*.dll
+!/new_ASIO64.dll
+
+# ---- local dev artifacts: screenshots, captures, scratch ------------------
+panel_*.png
+screenshot*.png
+
+# ---- Perch workspace state -------------------------------------------------
+.perch/

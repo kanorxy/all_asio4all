@@ -305,15 +305,13 @@ void refreshInfo(PanelState* s) {
                                       selectedDeviceId(h, kIdCapture, s->captureDevices)).c_str());
     }
 
-    // Only arithmetic we can stand behind: the ASIO buffer itself. The shared
-    // engine adds its own period on top (about 10 ms per direction on typical
-    // onboard hardware), which the host reads from getLatencies().
+    // ASIO quantum only. Shared WASAPI adds its own engine period on top.
     const int frames = selectedBuffer(h);
     const int rate = selectedRate(h);
     const int tenthsMs = static_cast<int>((frames * 10000LL) / rate);
     wchar_t buf[256];
     std::swprintf(buf, 256,
-                  L"ASIO buffer: %d samples = %d.%d ms at %d Hz, plus the Windows engine period.",
+                  L"ASIO buffer: %d samples = %d.%d ms at %d Hz. Shared Windows period adds ~3-10 ms/side.",
                   frames, tenthsMs / 10, tenthsMs % 10, rate);
     SetWindowTextW(item(h, kIdLatencyInfo), buf);
 
@@ -393,10 +391,10 @@ void fillRound(HDC dc, const RECT& rc, COLORREF color) {
     HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 8, 8);
     ExtSelectClipRgn(dc, rgn, RGN_AND);
     DeleteObject(rgn);
-    // PATCOPY fills with the selected brush. BLACKNESS was wrong here: it is a
-    // raster op that forces every pixel to black and ignores the brush, so all
-    // three bottom-row buttons painted black in BOTH themes (light theme: black
-    // buttons with dark text on top, i.e. unreadable).
+    // PATCOPY fills with the SELECTED BRUSH. BLACKNESS ignores the brush and
+    // paints the rect solid black, which turned OK, Cancel and "Windows sound
+    // settings" into black slabs in the light theme. Do not switch this back:
+    // it was already reverted once by mistake (commit 3d6e024).
     PatBlt(dc, rc.left, rc.top, rc.right - rc.left + 1, rc.bottom - rc.top + 1,
            PATCOPY);
     SelectClipRgn(dc, nullptr);

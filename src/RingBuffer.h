@@ -61,6 +61,17 @@ public:
         return take;
     }
 
+    // Consumer-only: advance the read pointer without copying. Used to shed
+    // stale capture backlog so fill level (latency) stays bounded.
+    size_t discard(size_t frames) {
+        const size_t avail = availableToRead();
+        const size_t drop = frames < avail ? frames : avail;
+        if (drop == 0) return 0;
+        const size_t r = read_.load(std::memory_order_relaxed);
+        read_.store((r + drop) % capacity_, std::memory_order_release);
+        return drop;
+    }
+
     void clear() {
         write_.store(0, std::memory_order_relaxed);
         read_.store(0, std::memory_order_relaxed);
