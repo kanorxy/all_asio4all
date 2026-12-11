@@ -28,6 +28,7 @@ tools/*.exe
 # ---- local dev artifacts: screenshots, captures, scratch ------------------
 panel_*.png
 screenshot*.png
+build-hook.log
 
 # ---- Perch workspace state -------------------------------------------------
 .perch/
