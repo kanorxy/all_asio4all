@@ -160,21 +160,6 @@ ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
     // Honest report: ASIO block + max(engine period, stream latency) + ring
     // preroll. Period and GetStreamLatency overlap - take the larger.
     const auto& st = engine_.status();
-    const long capPeriod = static_cast<long>(st.capturePeriodFrames);
-    const long renPeriod = static_cast<long>(st.renderPeriodFrames);
-    *inputLatency = bufferSize_ + capPeriod;
-    *outputLatency = bufferSize_ + renPeriod;
-
-    // Manual recording offset from the control panel. Hosts subtract the
-    // latency we report from where they place recorded audio, so adding it
-    // here pulls the take earlier on the timeline and saves nudging it by
-    // hand in the editor. Reported value only: the audio path is untouched.
-    const Settings offsetSettings = Settings::load();
-    if (offsetSettings.recordOffsetMs > 0) {
-        *inputLatency += static_cast<long>(
-            (static_cast<long long>(offsetSettings.recordOffsetMs) *
-             static_cast<long long>(sampleRate_)) / 1000LL);
-    }
     const long capEngine = static_cast<long>(
         st.capturePeriodFrames > st.captureStreamLatencyFrames
             ? st.capturePeriodFrames : st.captureStreamLatencyFrames);
@@ -186,6 +171,20 @@ ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
     if (st.captureIsLoopback && capEngine > 0) inExtra += capEngine;
     *inputLatency = bufferSize_ + inExtra;
     *outputLatency = bufferSize_ + outExtra;
+
+    // Manual recording offset from the control panel. Hosts subtract the
+    // latency we report from where they place recorded audio, so adding it
+    // here pulls the take earlier on the timeline and saves nudging it by
+    // hand in the editor. Reported value only: the audio path is untouched.
+    // Must stay after the assignment above: it used to sit before it, so the
+    // recomputed value silently overwrote the offset and the slider did
+    // nothing.
+    const Settings offsetSettings = Settings::load();
+    if (offsetSettings.recordOffsetMs > 0) {
+        *inputLatency += static_cast<long>(
+            (static_cast<long long>(offsetSettings.recordOffsetMs) *
+             static_cast<long long>(sampleRate_)) / 1000LL);
+    }
     return ASE_OK;
 }
 

@@ -211,7 +211,13 @@ void applyModeToChildren(HWND hwnd) {
 void apply(HWND hwnd) {
     const bool dark = systemDark();
 
+    // GetModuleHandleW only reports what is ALREADY loaded. Nothing else in
+    // the tray process pulls dwmapi in, so the handle came back null on every
+    // run and the whole block below was skipped: no dark caption, no rounded
+    // corners, and combo_debug.log filled up with "dwmapi.dll NOT loaded".
+    // Load it the same way uxtheme is loaded above.
     HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
     if (dwm) {
         typedef HRESULT(*PFNDWMSET)(HWND, DWORD, const void*, DWORD);
         auto set = reinterpret_cast<PFNDWMSET>(
@@ -223,12 +229,18 @@ void apply(HWND hwnd) {
             const DWORD darkMode = dark ? 1 : 0;
             const HRESULT h19 = set(hwnd, 19, &darkMode, sizeof(darkMode));
             const HRESULT h20 = set(hwnd, 20, &darkMode, sizeof(darkMode));
-            // 34 = DWMWA_WINDOW_CORNER_PREFERENCE: 2 = rounded (Win11).
-            const DWORD round = 2;
-            const HRESULT h34 = set(hwnd, 34, &round, sizeof(round));
-            comboLogW2(L"dwm: dark=%d attr19=0x%08X attr20=0x%08X attr34=0x%08X hwnd=%p",
+            // Win11 DWM attrs (dwmapi.h): 33 = WINDOW_CORNER_PREFERENCE
+            // (2 = DWMWCP_ROUND), 34 = BORDER_COLOR. The old code wrote
+            // "round=2" into attr 34, which set a near-black border colour
+            // and never asked for rounded corners.
+            const DWORD round = 2; // DWMWCP_ROUND
+            const HRESULT h33 = set(hwnd, 33, &round, sizeof(round));
+            const COLORREF border = dark ? RGB(0x5A, 0x5A, 0x5A)
+                                        : RGB(0xB4, 0xB4, 0xB4);
+            const HRESULT h34 = set(hwnd, 34, &border, sizeof(border));
+            comboLogW2(L"dwm: dark=%d attr19=0x%08X attr20=0x%08X attr33=0x%08X attr34=0x%08X hwnd=%p",
                        (int)dark, (unsigned)h19, (unsigned)h20,
-                       (unsigned)h34, (void*)hwnd);
+                       (unsigned)h33, (unsigned)h34, (void*)hwnd);
             // Force a non-client redraw so the caption picks up the new mode.
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                          SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
