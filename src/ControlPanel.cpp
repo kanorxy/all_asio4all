@@ -315,18 +315,21 @@ void refreshInfo(PanelState* s) {
                   frames, tenthsMs / 10, tenthsMs % 10, rate);
     SetWindowTextW(item(h, kIdLatencyInfo), buf);
 
-    // Recording offset line: what the slider adds to the reported input
-    // latency, in milliseconds and in frames at the selected rate.
+    // Two lines, two jobs. The line above owns the real latency budget; this
+    // one owns only what the slider adds to the number the host is told. They
+    // drifted into explaining latency twice in different words after the main
+    // merge, so keep the split: no second latency lecture here. The audio path
+    // is never touched, only the reported value.
     const int offsetMs = s->offsetMs;
     const long offsetFrames = static_cast<long>(
         (static_cast<long long>(offsetMs) * rate) / 1000LL);
     wchar_t off[256];
     if (offsetMs <= 0) {
         std::swprintf(off, 256,
-                      L"Recording offset: off. Raise the slider if the recording still lands late.");
+                      L"Recording offset: off. Raise the slider if takes still land late.");
     } else {
         std::swprintf(off, 256,
-                      L"Recording offset: %d ms (%ld samples). Reported to the host as extra input latency.",
+                      L"Recording offset: %d ms (%ld samples) added to the reported input latency.",
                       offsetMs, offsetFrames);
     }
     SetWindowTextW(item(h, kIdOffsetInfo), off);
