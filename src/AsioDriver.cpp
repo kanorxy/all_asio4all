@@ -172,18 +172,28 @@ ASIOError AsioDriver::getLatencies(long* inputLatency, long* outputLatency) {
     *inputLatency = bufferSize_ + inExtra;
     *outputLatency = bufferSize_ + outExtra;
 
-    // Manual recording offset from the control panel. Hosts subtract the
-    // latency we report from where they place recorded audio, so adding it
-    // here pulls the take earlier on the timeline and saves nudging it by
-    // hand in the editor. Reported value only: the audio path is untouched.
+    // Manual recording offset from the control panel, in milliseconds, signed.
+    // Hosts subtract the latency we report from where they place recorded
+    // audio, so a positive offset pulls the take earlier on the timeline and a
+    // negative one pushes it later. Both directions are needed: the offset a
+    // take needs tracks the buffer size, so the slider has to work around zero.
+    // Reported value only: the audio path is untouched.
     // Must stay after the assignment above: it used to sit before it, so the
     // recomputed value silently overwrote the offset and the slider did
     // nothing.
     const Settings offsetSettings = Settings::load();
-    if (offsetSettings.recordOffsetMs > 0) {
+    if (offsetSettings.recordOffsetMs != 0) {
         *inputLatency += static_cast<long>(
             (static_cast<long long>(offsetSettings.recordOffsetMs) *
              static_cast<long long>(sampleRate_)) / 1000LL);
+        // Never report a negative latency. ASIO latency is a sample count, and
+        // a host that validates it will either reject the value or place the
+        // take somewhere absurd; the correction a negative offset asks for is
+        // only meaningful while there is real latency to give back. At 48 kHz
+        // the whole negative half is 4800 frames, more than a 2048-frame buffer
+        // can ever produce, so this clamp is what keeps the lower half of the
+        // slider honest instead of handing out nonsense.
+        if (*inputLatency < 0) *inputLatency = 0;
     }
     return ASE_OK;
 }

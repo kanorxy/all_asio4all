@@ -117,13 +117,17 @@ struct PanelState {
     bool cancelHover = false;
     bool soundHover = false;
     bool captionCloseHover = false;
-    int offsetMs = 0;   // recording offset slider, 0..500 ms
+    int offsetMs = 0;   // recording offset slider, -100..+100 ms in 5 ms steps
     Palette pal = kLight;
     HBRUSH bgBrush = nullptr;   // panel surface brush for WM_CTLCOLOR*
 };
 
 // Custom title bar: strip height and the close-button square.
 constexpr int kCaptionH = 40;
+// Recording offset slider: signed range, so the trackbar works in 0..2*center
+// positions and the center is the zero point. 5 ms steps, 100 ms each way.
+constexpr int kOffsetCenter = 100;
+constexpr int kOffsetStep = 5;
 constexpr COLORREF kCaptionBgDark = RGB(0x18, 0x18, 0x18);
 constexpr COLORREF kCaptionBgLight = RGB(0xF3, 0xF3, 0xF3);
 // Close X hit rect (46x28) sits at the right end of the strip.
@@ -319,17 +323,28 @@ void refreshInfo(PanelState* s) {
     // one owns only what the slider adds to the number the host is told. They
     // drifted into explaining latency twice in different words after the main
     // merge, so keep the split: no second latency lecture here. The audio path
-    // is never touched, only the reported value.
+    // is never touched, only the reported value. The offset is signed, so the
+    // text has to name the direction: positive pulls the take earlier, negative
+    // pushes it later.
+    // Keep every variant under ~74 characters: the label is one 512 px line and
+    // SS_ENDELLIPSIS eats anything longer, which silently dropped the clamp note.
     const int offsetMs = s->offsetMs;
     const long offsetFrames = static_cast<long>(
         (static_cast<long long>(offsetMs) * rate) / 1000LL);
     wchar_t off[256];
-    if (offsetMs <= 0) {
+    if (offsetMs == 0) {
         std::swprintf(off, 256,
-                      L"Recording offset: off. Raise the slider if takes still land late.");
+                      L"Recording offset: off. Move the slider either way to calibrate.");
+    } else if (offsetMs > 0) {
+        std::swprintf(off, 256,
+                      L"Recording offset: +%d ms (%ld samples). Takes land earlier.",
+                      offsetMs, offsetFrames);
     } else {
+        // A negative offset can only give back latency that actually exists, and
+        // the driver clamps the reported value at zero. Say so in the few
+        // characters available instead of promising a shift the host never sees.
         std::swprintf(off, 256,
-                      L"Recording offset: %d ms (%ld samples) added to the reported input latency.",
+                      L"Recording offset: %d ms (%ld samples). Takes land later, clamped at 0.",
                       offsetMs, offsetFrames);
     }
     SetWindowTextW(item(h, kIdOffsetInfo), off);
@@ -710,9 +725,13 @@ LRESULT CALLBACK panelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_HSCROLL: {
         // Recording offset slider: live value in the label, saved on OK.
+        // The trackbar position is unsigned (0..2*kOffsetCenter); the setting
+        // is signed, so the center is subtracted here and added when the
+        // position is restored.
         if (!s) break;
         if ((HWND)lParam == item(hwnd, kIdOffset)) {
-            s->offsetMs = (int)SendMessageW(item(hwnd, kIdOffset), TBM_GETPOS, 0, 0);
+            const int pos = (int)SendMessageW(item(hwnd, kIdOffset), TBM_GETPOS, 0, 0);
+            s->offsetMs = pos - kOffsetCenter;
             refreshInfo(s);
         }
         return 0;
@@ -1604,16 +1623,24 @@ bool showControlPanel(HWND owner) {
     makeControl(s, L"STATIC", L"", SS_LEFT, m, 386 + kCaptionH, fullW, 22, kIdLatencyInfo);
 
     // Recording offset: a slider, because the amount is a feel-and-listen
-    // number, not a value anyone wants to type. 0..500 ms, 5 ms steps.
+    // number, not a value anyone wants to type. Signed, -100..+100 ms in 5 ms
+    // steps, with zero in the middle: the offset a take needs follows the
+    // buffer size, so it has to be reachable in both directions from one
+    // resting point. The trackbar works in unsigned positions, so the range is
+    // 0..200 and kOffsetCenter is subtracted on the way in and added on the way
+    // out (see the WM_HSCROLL handler and refreshInfo).
     makeControl(s, L"STATIC", L"Recording offset", SS_LEFT, m, 436 + kCaptionH, 200, 20, 0);
     HWND slider = makeControl(s, L"msctls_trackbar32", L"",
-                              WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS,
+                              WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS | TBS_BOTH,
                               m, 458 + kCaptionH, fullW, 32, kIdOffset);
     if (slider) {
-        SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 500));
-        SendMessageW(slider, TBM_SETTICFREQ, 50, 0);
-        SendMessageW(slider, TBM_SETPAGESIZE, 0, 25);
-        SendMessageW(slider, TBM_SETPOS, TRUE, state.settings.recordOffsetMs);
+        SendMessageW(slider, TBM_SETRANGE, TRUE,
+                     MAKELPARAM(0, 2 * kOffsetCenter));
+        SendMessageW(slider, TBM_SETTICFREQ, kOffsetStep, 0);
+        SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
+        SendMessageW(slider, TBM_SETLINESIZE, 0, kOffsetStep);
+        SendMessageW(slider, TBM_SETPOS, TRUE,
+                     state.settings.recordOffsetMs + kOffsetCenter);
     }
     makeControl(s, L"STATIC", L"", SS_LEFT, m, 496 + kCaptionH, fullW, 22, kIdOffsetInfo);
 
