@@ -18,12 +18,12 @@ probe*
 tools/*.exe
 
 # ---- root binaries ---------------------------------------------------------
-# Everything the build drops in the repo root is output, EXCEPT the two
-# binaries that ship in the repo on purpose (README links to them).
+# Everything the build drops in the repo root is output. The two shipped
+# binaries are no longer tracked: build.ps1 produces them from src\, and a
+# tracked binary turned every rebuild into a dirty tree. Build before you
+# ship a package, or grab the release artifacts.
 /*.exe
-!/new_ASIO_tray.exe
 /*.dll
-!/new_ASIO64.dll
 
 # ---- local dev artifacts: screenshots, captures, scratch ------------------
 panel_*.png
