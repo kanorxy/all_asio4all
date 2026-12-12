@@ -40,7 +40,17 @@ Get-ChildItem $src -File | ForEach-Object {
     Write-Host "installed: $($_.Name)"
 }
 
+# reload.sh is a shared helper the hooks call, not a hook itself: git only runs
+# files named after a hook event, so it is copied but never executed directly.
 Write-Host ""
-Write-Host "Hooks are in place. Switch a branch to test:"
-Write-Host "  git checkout main"
-Write-Host "  Get-Content .\build-hook.log -Tail 20"
+Write-Host "Hooks are in place:"
+Write-Host "  post-checkout  rebuild after a branch switch"
+Write-Host "  post-commit    rebuild + swap the driver after a src change"
+Write-Host "  post-merge     same, after a merge or pull"
+Write-Host ""
+Write-Host "Try it:"
+Write-Host "  git commit --allow-empty -m test    (no src change, no rebuild)"
+Write-Host "  Get-Content .\dev-reload.log -Tail 20"
+Write-Host ""
+Write-Host "For a live loop that does not need commits at all:"
+Write-Host "  .\dev-reload.ps1 -Watch"

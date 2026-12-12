@@ -1,0 +1,10 @@
+#!/bin/sh
+# post-commit - rebuild and swap the driver after a commit that touched src\.
+#
+# A commit is the moment the source of truth changed, so it is the right time
+# to make the binaries on disk match it. The work happens detached; the result
+# lands in dev-reload.log. Set ASIO_NO_HOOK=1 to skip it.
+
+here=$(dirname "$0")
+[ -f "$here/reload.sh" ] || exit 0
+exec sh "$here/reload.sh"

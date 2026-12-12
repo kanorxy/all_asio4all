@@ -1,0 +1,10 @@
+#!/bin/sh
+# post-merge - rebuild and swap the driver after a merge or a pull that
+# touched src\.
+#
+# git calls this with $1 = 1 for a squash merge, 0 otherwise. Both cases can
+# bring new source in, so both reload. Set ASIO_NO_HOOK=1 to skip it.
+
+here=$(dirname "$0")
+[ -f "$here/reload.sh" ] || exit 0
+exec sh "$here/reload.sh"

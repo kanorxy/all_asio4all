@@ -19,9 +19,14 @@ tools/*.exe
 
 # ---- root binaries ---------------------------------------------------------
 # Everything the build drops in the repo root is output. The two shipped
-# binaries are no longer tracked: build.ps1 produces them from src\, and a
-# tracked binary turned every rebuild into a dirty tree. Build before you
-# ship a package, or grab the release artifacts.
+# binaries are not tracked here: build.ps1 produces them from src\, and a
+# tracked binary in the root turned every rebuild into a dirty tree.
+#
+# The published copies live in dist\ and ARE tracked (see publish.ps1). That
+# split matters: the root DLL is the one the per-user dev override points at,
+# and Windows will not let a checkout overwrite a mapped image. Keeping the
+# tracked copy in dist\ means a branch switch never has to replace a file a
+# running host is holding.
 /*.exe
 /*.dll
 
@@ -29,6 +34,8 @@ tools/*.exe
 panel_*.png
 screenshot*.png
 build-hook.log
+dev-watch.log
+dev-reload.log
 
 # ---- Perch workspace state -------------------------------------------------
 .perch/

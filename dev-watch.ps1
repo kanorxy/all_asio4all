@@ -71,28 +71,40 @@ function Get-DllHolders {
 function Invoke-Build {
     $started = Get-Date
     Write-Log "build start" 'Cyan'
-    $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $build -NoInstall 2>&1
+    # Windows PowerShell 5.1 turns a native command's stderr into a terminating
+    # NativeCommandError while ErrorActionPreference is Stop, and the linker
+    # writes its expected "multiple non-default manifests" warning to stderr.
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $build -NoInstall 2>&1
+    } finally {
+        $ErrorActionPreference = $saved
+    }
     $out | Add-Content -Path $log
     $secs = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
 
     # build.ps1 exits non-zero for a real failure, but it also exits non-zero on
     # the expected ld "multiple non-default manifests" warning. Trust the
     # artifacts and the error lines, not the exit code alone.
-    $errors = $out | Select-String -Pattern 'error:|error C\d|fatal error|undefined reference|compile failed|is denied|Access to the path'
+    $errors = $out | Where-Object {
+        "$_" -match 'error:|error C\d|fatal error|undefined reference|compile failed|is denied|Access to the path'
+    }
     if ($errors) {
-        $locked = $errors | Select-String -Pattern 'is denied|Access to the path'
+        $locked = $errors | Where-Object { "$_" -match 'is denied|Access to the path' }
         if ($locked) {
             $holders = Get-DllHolders
             Write-Log "build BLOCKED in ${secs}s - the DLL is locked" 'Red'
             if ($holders) {
                 Write-Log "  held by: $($holders -join ', ')" 'Red'
                 Write-Log "  close that host (or switch it to another ASIO driver) and save a file to retry" 'Yellow'
+                Write-Log "  or use .\dev-reload.ps1, which swaps a mapped DLL instead of deleting it" 'Yellow'
             } else {
                 Write-Log "  no process reports the module; it may be a stale handle - retry after a moment" 'Yellow'
             }
         } else {
             Write-Log "build FAILED in ${secs}s" 'Red'
-            $errors | Select-Object -First 12 | ForEach-Object { Write-Log "  $($_.Line.Trim())" 'Red' }
+            $errors | Select-Object -First 12 | ForEach-Object { Write-Log "  $($_.ToString().Trim())" 'Red' }
         }
         return $false
     }

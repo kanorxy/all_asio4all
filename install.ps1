@@ -15,8 +15,19 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $dll  = Join-Path $here 'new_ASIO64.dll'
 
+# The root binaries are build output and are not tracked. The published copies
+# are tracked in dist\ (see publish.ps1), so a fresh clone installs without a
+# compiler. Prefer the root copy when it exists: that is the one just built.
 if (-not (Test-Path $dll)) {
-    throw "new_ASIO64.dll not found next to install.ps1"
+    $published = Join-Path $here 'dist\new_ASIO64.dll'
+    if (Test-Path $published) {
+        Write-Host "using the published build: $published"
+        $dll = $published
+    }
+}
+
+if (-not (Test-Path $dll)) {
+    throw "new_ASIO64.dll not found next to install.ps1 and no dist\new_ASIO64.dll. Run .\build.ps1 (needs a C++ compiler) or check out a commit that includes dist\\."
 }
 
 $destDir = 'C:\Program Files\Common Files\ASIO'
@@ -66,6 +77,10 @@ Write-Host "registered: HKLM\SOFTWARE\ASIO\new_ASIO -> $clsid"
 # The panel used to be reachable only from a running ASIO host. The tray program
 # keeps an icon in the notification area so settings can be opened at any time.
 $traySrc = Join-Path $here 'new_ASIO_tray.exe'
+if (-not (Test-Path $traySrc)) {
+    $publishedTray = Join-Path $here 'dist\new_ASIO_tray.exe'
+    if (Test-Path $publishedTray) { $traySrc = $publishedTray }
+}
 $trayDir = Join-Path $env:LOCALAPPDATA 'new_ASIO'
 $trayDst = Join-Path $trayDir 'new_ASIO_tray.exe'
 
