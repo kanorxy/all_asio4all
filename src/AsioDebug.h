@@ -58,3 +58,4 @@ inline void Log(const char* fmt, ...) {
 #define ASIO_LOG(...) ((void)0)
 
 #endif
+// hook smoke test
