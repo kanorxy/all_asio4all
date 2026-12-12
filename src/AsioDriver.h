@@ -2,9 +2,11 @@
 #pragma once
 
 #include "AsioInterface.h"
+#include "Settings.h"
 #include "WasapiEngine.h"
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <string>
@@ -51,10 +53,24 @@ public:
 private:
     void bufferThread();
     void freeBuffers();
+    void settingsWatcher();
+    void startSettingsWatcher();
+    void stopSettingsWatcher();
+
+    // Copies the callbacks out under the lock so the caller can invoke the host
+    // without holding it. Holding the mutex across asioMessage() would deadlock:
+    // a host is free to call disposeBuffers()/createBuffers() straight from that
+    // callback, on this same thread, and those take the lock too.
+    bool snapshotCallbacks(ASIOCallbacks* out) const;
 
     WasapiEngine engine_;
     ASIOCallbacks callbacks_{};
     bool callbacksValid_ = false;
+    // Three threads reach the host now: the buffer thread (time-info query,
+    // reset), the settings watcher (change notifications) and whichever host
+    // thread calls createBuffers/disposeBuffers. This guards callbacks_ and
+    // callbacksValid_ for all of them.
+    mutable std::mutex callbackMutex_;
 
     long bufferSize_ = 128;
     long numInputs_ = 2;
@@ -69,6 +85,14 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<bool> resetRequested_{false};
+
+    // Settings watcher. The panel can run in another process (the tray app), so
+    // there is no in-process signal to wait on: the registry is the only shared
+    // state. This thread polls it and tells the host when something changed.
+    std::thread watchThread_;
+    std::atomic<bool> watching_{false};
+    std::mutex settingsMutex_;   // guards baseline_
+    Settings baseline_;          // last settings the driver reacted to
     // Set in start() by asking the host via asioMessage(kAsioSupportsTimeInfo).
     bool supportsTimeInfo_ = false;
     std::atomic<long long> samplePosition_{0};

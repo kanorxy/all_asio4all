@@ -40,4 +40,16 @@ struct Settings {
     void save() const;
 };
 
+// What changed between two snapshots, so the driver knows how to react. The
+// distinction matters: a latency change only needs kAsioLatenciesChanged, while
+// a device, buffer or rate change needs the host to reload the driver, because
+// the host owns the buffer layout and has to re-create it.
+struct SettingsDiff {
+    bool latency = false;   // recordOffsetMs changed
+    bool engine = false;    // something the engine was configured with changed
+    bool any() const { return latency || engine; }
+};
+
+SettingsDiff diffSettings(const Settings& before, const Settings& after);
+
 } // namespace new_asio

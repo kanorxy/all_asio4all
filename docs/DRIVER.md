@@ -112,6 +112,37 @@ On top of that sits the **recording offset**, a manual calibration trim:
   (`RecordOffsetMs`), `src/ControlPanel.cpp` (`kOffsetCenter`, `kOffsetStep`,
   `WM_HSCROLL`).
 
+### Settings propagation
+
+The panel can run in two places: the Control Panel button inside the host (in
+process, on the driver itself) and the tray app, which is a separate process with
+no channel to the driver instance inside a DAW. The registry is therefore the
+only shared state, and the driver polls it: a watcher thread reads
+`HKCU\SOFTWARE\new_ASIO` every 500 ms and compares it with the last settings it
+acted on.
+
+What the host is told depends on what changed:
+
+- **Offset only** -> `kAsioLatenciesChanged`. Cheap, and it is exactly what the
+  host needs to re-read `getLatencies()`. The new value applies to the next
+  recording pass, not to material already captured, because the offset only
+  changes what the driver *reports*; the audio path is untouched.
+- **Device, buffer size, rate, loopback or force-buffer** ->
+  `kAsioResetRequest`, because the host owns the buffer layout and has to stop,
+  dispose and re-create the buffers itself. The buffer thread also reconfigures
+  the engine from the new settings.
+
+A single OK in the panel writes every value, so the watcher waits one poll tick
+before acting: a burst of registry writes collapses into one notification.
+`kAsioLatenciesChanged` is deliberately not sent on a fresh `start()` - Audition
+answers that with `stop()` + reopen in a loop, which is why the watcher only
+reports a change once the value has been stable.
+
+`src/settings_watch_test.cpp` stands in for a host: it loads the driver, starts
+it, writes the registry from outside the driver and checks both that the
+notification arrives and that `ASIOGetLatencies()` reports the new value without
+a stop/start cycle. `check.ps1` runs it when the binary is present.
+
 ## 7. Control panel
 
 A custom-drawn Win11-style panel, opened from the tray.
@@ -178,6 +209,34 @@ elevation and every host on the machine sees the same configuration.
   `asio_capture_only_test`, `asio_loopback_capture_test`, `endpoint_echo_test`,
   `loopback_gain_test`, plus `list_endpoints` for enumerating devices.
 - Source: `build.ps1`, `tools/`, `src/*_test.cpp`.
+
+### Development loop (rebuild on save)
+
+Installing into `C:\Program Files` needs admin, so a rebuild-on-change loop that
+copied the DLL there would raise a UAC prompt on every save. It does not have to:
+Windows resolves a COM class in `HKCU\Software\Classes\CLSID` before
+`HKLM\Software\Classes\CLSID`, so a per-user key overrides the machine-wide one
+without any privileges. The driver's ASIO registration in
+`HKLM\SOFTWARE\ASIO\new_ASIO` only stores the CLSID, not a path, so it keeps
+working unchanged and a host loads whatever DLL the per-user key names.
+
+- `dev-link.ps1` writes that per-user override and points it at the DLL built in
+  this repo. `-Status` prints which DLL a host would load, `-Unlink` removes the
+  override so the machine-wide `Program Files` copy is used again. HKLM is never
+  touched.
+- `dev-watch.ps1` polls `src\` and rebuilds with `-NoInstall` when a `.cpp`,
+  `.h`, `.rc`, `.manifest` or `.def` file changes. A burst of saves collapses
+  into one rebuild. `-Run` also restarts the tray app after each build, which is
+  what makes a control-panel change visible. `-Once` builds and exits.
+- `Dev.cmd` is the whole loop in one step: it links the repo DLL and starts the
+  watcher. `Dev.cmd -Run` adds the tray restart, `Dev.cmd -Status` and
+  `Dev.cmd -Unlink` map to the link script.
+
+A running ASIO host keeps the DLL mapped, and Windows refuses to delete a mapped
+file. `build.ps1` removes the old DLL before linking, so a host holding it fails
+the build; `dev-watch.ps1` detects that case, names the process holding the file
+and keeps watching instead of reporting a false success. Close the host, or point
+it at another ASIO driver, and the next save rebuilds.
 
 ## Known limits
 

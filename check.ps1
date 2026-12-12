@@ -77,5 +77,16 @@ Get-ChildItem 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\ASIO' -ErrorAction Silently
     ForEach-Object { Write-Host ("  - {0}" -f $_.PSChildName) }
 
 Write-Host ""
+Write-Host "=== settings propagation ==="
+# The driver watches HKCU and tells the host when something changes, so a panel
+# edit made from the tray app reaches a running DAW. This is what proves it.
+$watchTest = Join-Path $PSScriptRoot 'settings_watch_test.exe'
+if (Test-Path $watchTest) {
+    & $watchTest $dest 4 2>&1 | Select-Object -Last 1 | ForEach-Object { Write-Host $_ }
+} else {
+    Write-Host "not built - compile src\settings_watch_test.cpp to check this" -ForegroundColor Yellow
+}
+
+Write-Host ""
 Write-Host "If new_ASIO is listed above but not in your program, restart the program."
 Write-Host "The tray icon may sit in the Windows 11 hidden-icons overflow: click ^ by the clock."

@@ -30,6 +30,7 @@ AsioDriver::AsioDriver() = default;
 
 AsioDriver::~AsioDriver() {
     stop();
+    stopSettingsWatcher();
     freeBuffers();
 }
 
@@ -65,8 +66,16 @@ ASIOBool AsioDriver::init(void*) {
     // still calls setSampleRate(), which wins.
     const Settings settings = Settings::load();
     if (canSampleRate(settings.sampleRate) == ASE_OK) sampleRate_ = settings.sampleRate;
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        baseline_ = settings;
+    }
     initialised_ = true;
     lastError_ = ASE_OK;
+    // Started here, not in start(): a host that is configured but idle still
+    // has to pick up a change made from the tray, and the watcher only needs
+    // the callbacks, which createBuffers() has already supplied.
+    startSettingsWatcher();
     return ASIOTrue;
 }
 
@@ -104,6 +113,10 @@ ASIOError AsioDriver::start() {
     if (!callbacksValid_) { lastError_ = ASE_InvalidMode; return lastError_; }
 
     const Settings settings = Settings::load();
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        baseline_ = settings;
+    }
 
     EngineConfig cfg;
     cfg.asioBufferFrames = static_cast<int>(bufferSize_);
@@ -352,8 +365,11 @@ ASIOError AsioDriver::createBuffers(ASIOBufferInfo* bufferInfos, long numChannel
     // tail of the host array is uninitialised and writing to it crashes.
     engine_.setHostChannels(static_cast<int>(inputs), static_cast<int>(outputs));
 
-    callbacks_ = *callbacks;
-    callbacksValid_ = true;
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex_);
+        callbacks_ = *callbacks;
+        callbacksValid_ = true;
+    }
     lastError_ = ASE_OK;
     return ASE_OK;
 }
@@ -365,12 +381,101 @@ ASIOError AsioDriver::disposeBuffers() {
 }
 
 void AsioDriver::freeBuffers() {
-    callbacksValid_ = false;
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex_);
+        callbacksValid_ = false;
+        std::memset(&callbacks_, 0, sizeof(callbacks_));
+    }
     bufferInfos_.clear();
     inputStorage_.clear();
     outputStorage_.clear();
     activeBuffers_ = 0;
-    std::memset(&callbacks_, 0, sizeof(callbacks_));
+}
+
+bool AsioDriver::snapshotCallbacks(ASIOCallbacks* out) const {
+    std::lock_guard<std::mutex> lock(callbackMutex_);
+    if (!callbacksValid_ || !callbacks_.asioMessage) return false;
+    *out = callbacks_;
+    return true;
+}
+
+// ---------------------------------------------------------------- settings watch
+
+// The panel writes to HKCU, and it may be running in another process entirely
+// (new_ASIO_tray.exe has no channel to the driver instance inside a host). The
+// registry is therefore the only shared state, and polling it is the only way
+// the driver can notice a change it did not make itself.
+//
+// What the host gets told depends on what changed:
+//   * offset only  -> kAsioLatenciesChanged. Cheap, and it is exactly what the
+//                     host needs to re-read getLatencies().
+//   * anything else -> kAsioResetRequest, because the host owns the buffer
+//                     layout: a new device, buffer size or rate means it has to
+//                     stop, dispose and re-create the buffers itself.
+//
+// kAsioLatenciesChanged is debounced. start() carries a warning that sending it
+// on a fresh start made Audition answer with stop()+reopen in a loop, so a
+// change is only reported once the value has been stable for a full poll tick.
+void AsioDriver::settingsWatcher() {
+    // The panel writes every value on OK, so a single save touches several
+    // registry values. Waiting one tick before acting collapses that into one
+    // notification instead of one per value.
+    constexpr auto kPoll = std::chrono::milliseconds(500);
+
+    Settings last = Settings::load();
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        last = baseline_;
+    }
+
+    while (watching_.load(std::memory_order_acquire)) {
+        // Sleep in slices so stopSettingsWatcher() does not wait half a second.
+        for (int i = 0; i < 5 && watching_.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!watching_.load(std::memory_order_acquire)) break;
+
+        const Settings now = Settings::load();
+        const SettingsDiff d = diffSettings(last, now);
+        if (!d.any()) continue;
+
+        last = now;
+        {
+            std::lock_guard<std::mutex> lock(settingsMutex_);
+            baseline_ = now;
+        }
+
+        ASIOCallbacks cb{};
+        if (!snapshotCallbacks(&cb)) continue;
+
+        if (d.engine) {
+            // The engine has to be reconfigured. The buffer thread does that, so
+            // it is asked here and the host is asked to reload the driver.
+            ASIO_LOG("settings changed (engine) -> kAsioResetRequest");
+            resetRequested_.store(true);
+            if (cb.asioMessage(kAsioSelectorSupported, kAsioResetRequest,
+                               nullptr, nullptr)) {
+                cb.asioMessage(kAsioResetRequest, 0, nullptr, nullptr);
+            }
+        } else if (d.latency) {
+            ASIO_LOG("settings changed (offset %d ms) -> kAsioLatenciesChanged",
+                     now.recordOffsetMs);
+            if (cb.asioMessage(kAsioSelectorSupported, kAsioLatenciesChanged,
+                               nullptr, nullptr)) {
+                cb.asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
+            }
+        }
+    }
+}
+
+void AsioDriver::startSettingsWatcher() {
+    if (watching_.exchange(true)) return;   // already running
+    watchThread_ = std::thread(&AsioDriver::settingsWatcher, this);
+}
+
+void AsioDriver::stopSettingsWatcher() {
+    if (!watching_.exchange(false)) return;
+    if (watchThread_.joinable()) watchThread_.join();
 }
 
 // ---------------------------------------------------------------- pump
@@ -416,10 +521,12 @@ void AsioDriver::bufferThread() {
     long index = 0;
 
     // Time-info query belongs here, not inside start() on the host thread.
-    if (callbacks_.asioMessage) {
-        supportsTimeInfo_ =
-            callbacks_.asioMessage(kAsioSupportsTimeInfo, 0, nullptr, nullptr) != 0;
-        ASIO_LOG("host supportsTimeInfo=%d", (int)supportsTimeInfo_);
+    {
+        ASIOCallbacks cb{};
+        if (snapshotCallbacks(&cb)) {
+            supportsTimeInfo_ = cb.asioMessage(kAsioSupportsTimeInfo, 0, nullptr, nullptr) != 0;
+            ASIO_LOG("host supportsTimeInfo=%d", (int)supportsTimeInfo_);
+        }
     }
 
     while (running_.load(std::memory_order_acquire)) {
@@ -436,8 +543,9 @@ void AsioDriver::bufferThread() {
             cfg.captureLoopback = settings.captureLoopback;
             cfg.loopbackDeviceId = settings.loopbackDeviceId;
             engine_.start(cfg);
-            if (callbacks_.asioMessage) {
-                callbacks_.asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
+            ASIOCallbacks cb{};
+            if (snapshotCallbacks(&cb)) {
+                cb.asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
             }
         }
 

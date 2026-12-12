@@ -61,6 +61,22 @@ Settings Settings::load() {
     return s;
 }
 
+SettingsDiff diffSettings(const Settings& before, const Settings& after) {
+    SettingsDiff d;
+    d.latency = before.recordOffsetMs != after.recordOffsetMs;
+    d.engine =
+        before.renderDeviceId != after.renderDeviceId ||
+        before.captureDeviceId != after.captureDeviceId ||
+        before.captureLoopback != after.captureLoopback ||
+        before.loopbackDeviceId != after.loopbackDeviceId ||
+        before.bufferFrames != after.bufferFrames ||
+        before.forceBufferSize != after.forceBufferSize ||
+        // Stored as a DWORD, so compare the integer the registry holds rather
+        // than the double, which never carries a fraction here.
+        static_cast<int>(before.sampleRate) != static_cast<int>(after.sampleRate);
+    return d;
+}
+
 void Settings::save() const {
     HKEY key = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kKeyPath, 0, nullptr, 0,
