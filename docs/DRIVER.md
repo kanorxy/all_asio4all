@@ -281,6 +281,34 @@ then fails on "Access to the path ... is denied").
   exercised without a DAW. `tools\lock_test.ps1` demonstrates the three Windows
   file operations above.
 
+### Cleaning the working tree (`clean.ps1`)
+
+Build output, logs and scratch files pile up in the repo root and make the folder
+look like it is not a repository. `clean.ps1` removes them.
+
+The rule that makes it safe: **it only ever touches files git does not track.**
+Every candidate is checked against `git ls-files` before it is touched, so a
+tracked source file, doc, or the tracked release binaries in `dist\` cannot be
+deleted even if a pattern matches them. `.git`, `.perch` and `dist` are skipped
+outright.
+
+- `clean.ps1` is a dry run: it lists what would go and deletes nothing.
+- `-Apply` deletes. `-Logs` limits it to `*.log` (the safest subset).
+- `-All` also removes the root `new_ASIO64.dll` and `new_ASIO_tray.exe`. They are
+  kept by default because the per-user override points hosts at the root DLL and
+  the tray runs from the root exe; deleting them breaks the dev loop until the
+  next build.
+- A file that is in use is skipped with a reason, never forced. A mapped DLL (the
+  driver inside a host) and a running exe (the tray) both count.
+
+Categories: `scratch` (`det_*.dll`, `probe*`, `*.inuse`, `*.old_*`, `rsrc*.bin`),
+`intermediates` (`*.o`, `*.obj`, `*.pdb`, `*.ilk`, `*.exp`, `*.lib`, `obj/`),
+`logs` (`*.log`, including `combo_debug.log`, which the control panel writes into
+whatever directory it is started from), and `built-tools` (the hand-built
+`list_sessions.exe` / `list_endpoints.exe` diagnostics).
+
+- Source: `clean.ps1`, `.gitignore`.
+
 ### Published binaries (`dist\`)
 
 The root `new_ASIO64.dll` and `new_ASIO_tray.exe` are build output and stay in
@@ -324,6 +352,7 @@ the change.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-13 | `clean.ps1` added: removes untracked build output, logs and scratch, never touching tracked files or `dist\`; skips files that are in use. |
 | 2026-12-13 | Published binaries tracked in `dist\`; root binaries stay ignored. `publish.ps1` publishes explicitly because the build is not byte-for-byte reproducible. |
 | 2026-12-13 | `dev-reload.ps1` added: swaps a mapped DLL by rename, asks the host to reload through the settings watcher, and serialises concurrent reloads with a named mutex. `post-commit` and `post-merge` hooks run it when `src\` changed. |
 | 2026-12-13 | `verify.ps1` runs on Windows PowerShell 5.1: it uses the running shell instead of `pwsh`, and probes exports with `LoadLibraryExW`/`GetProcAddress` because `NativeLibrary` is .NET Core only. |

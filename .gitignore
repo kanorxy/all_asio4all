@@ -13,6 +13,11 @@ _build/
 rsrc*.bin
 probe*
 *.log
+# Scratch from the determinism experiments and from the reload swap. clean.ps1
+# removes these; the patterns stop them showing up as untracked in the meantime.
+det_*.dll
+*.inuse
+*.old_????????_??????
 
 # ---- built tools (rebuild from .cpp) --------------------------------------
 tools/*.exe
