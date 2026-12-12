@@ -238,6 +238,73 @@ the build; `dev-watch.ps1` detects that case, names the process holding the file
 and keeps watching instead of reporting a false success. Close the host, or point
 it at another ASIO driver, and the next save rebuilds.
 
+### Live reload (`dev-reload.ps1`)
+
+The watcher above stops at "the file on disk is new". Getting the *running*
+host onto that file is a separate problem, because a DLL is not a process: the
+driver has no process of its own, it is an image mapped into whatever host
+loaded it. `dev-reload.ps1` is the live-server equivalent and it handles the
+three cases that actually occur:
+
+| Situation | What it does |
+| --- | --- |
+| Nothing has the DLL mapped | Rebuild. The next host start picks it up. |
+| A host has it mapped | Rename the old image aside, write the new one in its place, then ask the driver to reload. |
+| `-RestartHost` | Stop the host, rebuild into the freed name, start the host again. |
+
+Two Windows facts drive that design, both verified on a live process:
+
+- A mapped image **cannot be deleted or overwritten**, but it **can be renamed**.
+  So the swap is rename-then-write, never delete-then-write. A host that is
+  still running keeps the old image in memory; that is unavoidable and the
+  script says so rather than pretending the reload happened.
+- The driver's settings watcher is the only channel to a host in another
+  process. Nudging `BufferFrames` in `HKCU\SOFTWARE\new_ASIO` makes the driver
+  answer with `kAsioResetRequest`, which is the documented way to make a host
+  re-create its buffers. That is the closest thing to a live reload an ASIO
+  driver has.
+
+Reloads are serialised with the named mutex `Global\new_ASIO_dev_reload`: two
+hooks can fire in quick succession, and two reloads racing each other fight over
+the same files (one kills the tray while the other rebuilds it, and the build
+then fails on "Access to the path ... is denied").
+
+- `dev-reload.ps1` reloads once; `-Watch` keeps polling `src\` like
+  `dev-watch.ps1` but with the swap logic; `-NoBuild` swaps the published copy
+  from `dist\` without compiling; `-Process <name>` limits a restart to named
+  hosts.
+- `tools\hooks\post-commit` and `tools\hooks\post-merge` run it detached, but
+  only when the commit or merge actually touched `src/*.cpp|h|rc|manifest|def`.
+  A docs-only commit must not trigger a rebuild. The shared body is
+  `tools\hooks\reload.sh`; results land in `dev-reload.log`.
+- `tools\dll_holder.ps1` maps the DLL and holds it, so the swap path can be
+  exercised without a DAW. `tools\lock_test.ps1` demonstrates the three Windows
+  file operations above.
+
+### Published binaries (`dist\`)
+
+The root `new_ASIO64.dll` and `new_ASIO_tray.exe` are build output and stay in
+`.gitignore`: a tracked binary in the root turns every rebuild into a dirty
+tree, which is why `e7baf67` stopped tracking them. The tracked release copies
+live in `dist\` instead, and `install.ps1` prefers the root build and falls back
+to `dist\`.
+
+That split is not cosmetic. The root DLL is exactly the file the per-user
+override points at, and Windows will not let a checkout overwrite a mapped
+image, so a tracked copy in the root would make `git checkout` fail whenever a
+host was running. Keeping the tracked copy in `dist\` means a branch switch
+never has to replace a file a running host holds.
+
+`publish.ps1` copies the current build into `dist\` (`-Build` rebuilds first,
+`-Check` reports whether `dist\` matches). Publishing is an explicit act because
+the build is **not** byte-for-byte reproducible: `.text` is identical between two
+builds, but `.rdata` and the debug sections differ (linker-generated values), so
+a rebuild always produces a different SHA-256. `-frandom-seed` and
+`--no-insert-timestamp` do not close that gap; `-s` (strip) does not either.
+
+- Source: `publish.ps1`, `dev-reload.ps1`, `tools\hooks\`, `tools\dll_holder.ps1`,
+  `tools\lock_test.ps1`, `.gitignore`, `install.ps1`.
+
 ## Known limits
 
 - Shared mode only. No exclusive-mode or kernel-streaming path, so the floor on
@@ -257,6 +324,9 @@ the change.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-13 | Published binaries tracked in `dist\`; root binaries stay ignored. `publish.ps1` publishes explicitly because the build is not byte-for-byte reproducible. |
+| 2026-12-13 | `dev-reload.ps1` added: swaps a mapped DLL by rename, asks the host to reload through the settings watcher, and serialises concurrent reloads with a named mutex. `post-commit` and `post-merge` hooks run it when `src\` changed. |
+| 2026-12-13 | `verify.ps1` runs on Windows PowerShell 5.1: it uses the running shell instead of `pwsh`, and probes exports with `LoadLibraryExW`/`GetProcAddress` because `NativeLibrary` is .NET Core only. |
 | 2026-12-11 | Recording offset reworked to a signed −100 … +100 ms range in 5 ms steps, slider centred on zero; driver clamps reported latency at zero; negative values now survive the registry round trip. |
 | 2026-12-11 | Panel vertical rhythm fixed: tighter headers, looser rows, hairline no longer cuts through the Input info line. |
 | 2026-12-11 | `post-checkout` hook added so switching branches always rebuilds. |
