@@ -50,6 +50,23 @@ $shell = (Get-Process -Id $PID).Path
 
 if (-not (Test-Path $build)) { throw "build.ps1 not found next to dev-reload.ps1" }
 
+# One reload at a time. Two hooks can fire in quick succession (a commit right
+# after another, or a commit during a merge), and two reloads racing each other
+# fight over the same files: one kills the tray while the other is rebuilding it,
+# and build.ps1 then fails on "Access to the path ... is denied". A named mutex
+# serialises them; the second waits instead of colliding.
+$mutex = New-Object System.Threading.Mutex($false, 'Global\new_ASIO_dev_reload')
+$haveLock = $false
+try {
+    $haveLock = $mutex.WaitOne([TimeSpan]::FromMinutes(5))
+} catch [System.Threading.AbandonedMutexException] {
+    $haveLock = $true   # the previous holder died mid-reload; take it over
+}
+if (-not $haveLock) {
+    Write-Host 'another dev-reload is still running after 5 minutes - giving up'
+    exit 1
+}
+
 function Write-Log([string]$message, [string]$color = 'Gray') {
     $line = "$(Get-Date -Format 'HH:mm:ss') $message"
     Write-Host $line -ForegroundColor $color
@@ -257,7 +274,12 @@ if (Test-Path "$dll.inuse") {
 }
 
 if (-not $Watch) {
-    Invoke-Reload
+    try {
+        Invoke-Reload
+    } finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
+    }
     exit 0
 }
 
