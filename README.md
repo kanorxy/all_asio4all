@@ -77,6 +77,7 @@ build.ps1          пересборка из исходников и устан�
 new_ASIO64.dll     готовая 64-битная DLL
 new_ASIO_tray.exe  панель управления в области уведомлений
 README.md          этот файл
+docs\DRIVER.md     краткое описание функционала драйвера (англ.), обновлять при изменениях
 tone_test.html     страница с тестовым тоном 1 кГц для проверки loopback
 src\               исходники
   AsioInterface.h    ASIO 2.3 ABI, сверен с asio.h из SDK
